@@ -1,4 +1,31 @@
 import { DISCORD } from "../constants.ts";
+import { type MessageCreateOptions, MessageFlags } from "discord.js";
+
+export function buildDiscordMessages(
+  content: string,
+  senderId: string,
+  notification?: "question" | "complete",
+): MessageCreateOptions[] {
+  if (!content.trim()) return [];
+  const header = notification === "question"
+    ? "codexから質問があります❗"
+    : "codexの作業が完了しました❗";
+  const text = notification
+    ? `${header} <@${senderId}>\n\n${content}`
+    : content;
+  return splitIntoDiscordChunks(text).map((chunk, index) => {
+    const notify = !!notification && index === 0;
+    return {
+      content: chunk,
+      allowedMentions: {
+        parse: [],
+        users: notify ? [senderId] : [],
+        repliedUser: false,
+      },
+      ...(notify ? {} : { flags: MessageFlags.SuppressNotifications }),
+    };
+  });
+}
 
 const CODE_BLOCK_REGEX = /```[\s\S]*?```/g;
 

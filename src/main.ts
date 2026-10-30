@@ -15,7 +15,7 @@ import {
   ThreadAutoArchiveDuration,
   ThreadChannel,
 } from "discord.js";
-import type { Message } from "discord.js";
+import type { Message, MessageReplyOptions } from "discord.js";
 import type { PendingQuestion } from "./worker/types.ts";
 import {
   buildQuestionButtons,
@@ -57,7 +57,10 @@ import {
   generateConversationNamesWithCodex,
 } from "./thread-namer.ts";
 import { formatDiscordSendLog } from "./utils/discord-log.ts";
-import { splitIntoDiscordChunks } from "./utils/discord-message.ts";
+import {
+  buildDiscordMessages,
+  splitIntoDiscordChunks,
+} from "./utils/discord-message.ts";
 import { WorkspaceManager } from "./workspace/workspace.ts";
 
 function chunkDiscordContent(content: string): string[] {
@@ -157,10 +160,13 @@ async function sendThreadMessage(
   return sent;
 }
 
-async function replyToThreadMessage(message: Message, content: string) {
-  const sent = await message.reply(content);
+async function replyToThreadMessage(
+  message: Message,
+  payload: MessageReplyOptions,
+) {
+  const sent = await message.reply(payload);
   if (message.channel.isThread()) {
-    logThreadSend(message.channel as ThreadChannel, content);
+    logThreadSend(message.channel as ThreadChannel, payload.content ?? "");
   }
   return sent;
 }
@@ -198,6 +204,7 @@ async function refreshQuestionButtons(threadId: string) {
 async function postProgress(
   thread: ThreadChannel,
   content: string,
+  senderId: string,
   questions?: readonly PendingQuestion[],
 ): Promise<string | null> {
   let lastUrl: string | null = null;
@@ -212,15 +219,18 @@ async function postProgress(
     }))
     : [{ question: undefined, content }];
   for (const entry of entries) {
-    const chunks = chunkDiscordContent(entry.content);
+    const chunks = buildDiscordMessages(
+      entry.content,
+      senderId,
+      entry.question || content.startsWith("❓") ? "question" : undefined,
+    );
     for (let index = 0; index < chunks.length; index++) {
       const components = entry.question && index === chunks.length - 1
         ? buildQuestionButtons(entry.question)
         : [];
       const sent = await sendThreadMessage(thread, {
-        content: chunks[index],
+        ...chunks[index],
         components,
-        flags: MessageFlags.SuppressNotifications,
       });
       lastUrl = sent.url;
       if (entry.question && components.length) {
@@ -267,7 +277,9 @@ async function handleQuestionButton(interaction: ButtonInteraction) {
       label,
       [],
       (content, questions) =>
-        postProgress(thread, content, questions).then(() => {}),
+        postProgress(thread, content, interaction.user.id, questions).then(
+          () => {},
+        ),
       undefined,
       answer,
     ).finally(() => void browserReaper.sweep());
@@ -285,7 +297,17 @@ async function handleQuestionButton(interaction: ButtonInteraction) {
       const content = typeof result.value === "string"
         ? result.value
         : result.value.content;
-      for (const chunk of chunkDiscordContent(content)) {
+      for (
+        const chunk of buildDiscordMessages(
+          content,
+          interaction.user.id,
+          worker?.isOk() && worker.value.getPendingQuestion?.()
+            ? "question"
+            : content.startsWith("⛔")
+            ? undefined
+            : "complete",
+        )
+      ) {
         await sendThreadMessage(thread, chunk);
       }
     }
@@ -917,8 +939,12 @@ client.on(Events.MessageCreate, (message) => {
       ) {
         await onReaction("⚙️");
       }
-      lastProgressMessageUrl = await postProgress(thread, content, questions) ??
-        lastProgressMessageUrl;
+      lastProgressMessageUrl = await postProgress(
+        thread,
+        content,
+        message.author.id,
+        questions,
+      ) ?? lastProgressMessageUrl;
     };
 
     const onReaction = async (emoji: string) => {
@@ -1045,7 +1071,15 @@ client.on(Events.MessageCreate, (message) => {
       : statusUnavailableNote
       ? `${finalReply}\n${statusUnavailableNote}`
       : finalReply;
-    const chunks = chunkDiscordContent(replyWithStatus);
+    const chunks = buildDiscordMessages(
+      replyWithStatus,
+      message.author.id,
+      isRunning || finalReply.startsWith("⛔")
+        ? undefined
+        : workerResult.value.getPendingQuestion?.()
+        ? "question"
+        : "complete",
+    );
     if (chunks.length === 0) return;
     await replyToThreadMessage(message, chunks[0]);
     for (const chunk of chunks.slice(1)) {
