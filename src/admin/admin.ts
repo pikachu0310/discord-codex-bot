@@ -99,6 +99,10 @@ export class Admin implements IAdmin {
     return [...this.state.activeThreadIds];
   }
 
+  isThreadRunning(threadId: string): boolean {
+    return this.workerManager.getWorker(threadId)?.isRunning?.() ?? false;
+  }
+
   async routeMessage(
     threadId: string,
     message: string,

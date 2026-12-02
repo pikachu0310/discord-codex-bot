@@ -27,6 +27,7 @@ import type {
 } from "./attachments.ts";
 import { Admin } from "./admin/admin.ts";
 import type { AdminError } from "./admin/types.ts";
+import { OrphanBrowserReaper } from "./browser-reaper.ts";
 import {
   type CodexStatusWithAutoUpdateError,
   getCodexStatusWithAutoUpdate,
@@ -269,7 +270,7 @@ async function handleQuestionButton(interaction: ButtonInteraction) {
         postProgress(thread, content, questions).then(() => {}),
       undefined,
       answer,
-    );
+    ).finally(() => void browserReaper.sweep());
     if (result.isErr()) {
       await interaction.editReply(
         "この回答は送信できませんでした。先に別の回答が受け付けられたか、質問が終了した可能性があります。スレッドの最新の質問を確認してください。",
@@ -362,6 +363,13 @@ const admin = Admin.fromState(
   workspaceManager,
   env.CODEX_APPEND_SYSTEM_PROMPT,
 );
+// Stops headless browsers that Codex's commands left behind once their
+// thread's turn has ended (at startup, after each turn, and every 5 minutes).
+const browserReaper = new OrphanBrowserReaper({
+  worktreesDir: workspaceManager.getWorktreesDir(),
+  isThreadRunning: (threadId) => admin.isThreadRunning(threadId),
+});
+browserReaper.start();
 const codexStatusProvider = new CodexStatusProvider({
   timeZone: env.CODEX_STATUS_TIME_ZONE,
 });
@@ -968,6 +976,7 @@ client.on(Events.MessageCreate, (message) => {
       onReaction,
     ).finally(async () => {
       clearInterval(typingTimer);
+      void browserReaper.sweep();
       await refreshQuestionButtons(threadId);
     });
 

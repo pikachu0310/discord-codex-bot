@@ -245,6 +245,26 @@ Discordへ送るのは、Codexの進捗メッセージ・質問・最終回答�
 この Bot は Codex を自動実行するため、Bot
 専用の実行ユーザーと作業ディレクトリを用意することを推奨します。
 
+### 残ったヘッドレスブラウザの片付け
+
+puppeteer は Chromium を別のプロセスグループで起動し、Node の終了時に閉じます。
+Codex がコマンドを止めたときに Node だけが先に終わると、Chromium が init
+に引き取られて残り、CPU を使い続けます。
+
+Bot は起動時、各ターンの終了後、5 分ごとに、次の条件をすべて満たすブラウザを
+止めます。Linux だけで動き、`ps` を使います。
+
+- `--headless` の Chromium / Chrome（または headless shell）
+- 起動した親がもういない（親が PID 1 や init）
+- 作業ディレクトリが `WORK_BASE_DIR/worktrees/<スレッド>` の中で、そのスレッドの
+  Codex が実行中でない
+- 起動から 1 分以上たっている
+
+プロセスグループへ SIGTERM を送り、5 秒後も残っていれば SIGKILL します。
+同じスレッドの `chrome_crashpad_handler` と、puppeteer が作った一時プロファイル
+（`puppeteer_dev_chrome_profile-*`）も片付けます。実行中のスレッドのブラウザと、
+作業コピーの外で起動したブラウザには触れません。
+
 ## 開発
 
 よく使うコマンド:

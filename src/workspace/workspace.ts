@@ -107,6 +107,10 @@ export class WorkspaceManager {
     return join(this.config.repositoriesDir, org, repo);
   }
 
+  getWorktreesDir(): string {
+    return this.config.worktreesDir;
+  }
+
   getWorktreePath(threadId: string): string {
     return join(this.config.worktreesDir, threadId);
   }
