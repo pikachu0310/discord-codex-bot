@@ -1,4 +1,4 @@
-import { basename, isAbsolute, relative } from "std/path/mod.ts";
+import { basename, isAbsolute, join, relative, resolve } from "std/path/mod.ts";
 
 /**
  * Puppeteer starts Chromium in its own session (`detached: true`) and stops it
@@ -6,6 +6,10 @@ import { basename, isAbsolute, relative } from "std/path/mod.ts";
  * can die before that cleanup finishes; Chromium is then adopted by init and
  * keeps rendering with nobody connected. This finds such headless browsers in
  * thread worktrees whose Codex turn has ended and stops them.
+ *
+ * Puppeteer also deletes its temporary profile only when the script awaits
+ * `browser.close()`. Scripts that just exit leave hundreds of MB behind, so
+ * unused old profiles in the bot's own TMPDIR are removed as well.
  */
 
 export interface ProcessEntry {
@@ -28,7 +32,13 @@ export interface BrowserReapTarget {
 export interface BrowserReaperOptions {
   worktreesDir: string;
   isThreadRunning: (threadId: string) => boolean;
+  /**
+   * Where Codex's puppeteer creates profiles: the bot's TMPDIR, which Codex
+   * inherits. Null (the default) leaves unused profiles alone.
+   */
+  profileRoot?: string | null;
   minAgeSec?: number;
+  profileMinAgeMs?: number;
   graceMs?: number;
   intervalMs?: number;
   listProcesses?: () => Promise<ProcessEntry[]>;
@@ -36,6 +46,7 @@ export interface BrowserReaperOptions {
   kill?: (id: number, signal: Deno.Signal) => void;
   removeDir?: (path: string) => Promise<void>;
   sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
   log?: (message: string) => void;
 }
 
@@ -51,6 +62,8 @@ const BROWSERS = new Set([
 const HEADLESS_ONLY = new Set(["headless_shell", "chrome-headless-shell"]);
 const CRASHPAD = "chrome_crashpad_handler";
 const INIT = new Set(["init", "systemd"]);
+const PROFILE_PREFIX = "puppeteer_dev_chrome_profile-";
+const SHARED_TEMP_DIRS = new Set(["/", "/tmp", "/var/tmp"]);
 
 const PS_LINE = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/;
 
@@ -69,6 +82,18 @@ export function parsePsOutput(text: string): ProcessEntry[] {
   });
 }
 
+/**
+ * The bot's TMPDIR when only the bot uses it (`nix develop` gives each shell
+ * its own). A shared /tmp also holds other programs' profiles.
+ */
+export function botOwnedTempDir(
+  tmpdir: string | undefined = Deno.env.get("TMPDIR"),
+): string | null {
+  if (!tmpdir || !isAbsolute(tmpdir)) return null;
+  const dir = resolve(tmpdir);
+  return SHARED_TEMP_DIRS.has(dir) ? null : dir;
+}
+
 function executableName(entry: ProcessEntry): string {
   return basename(entry.args.split(" ")[0] ?? "");
 }
@@ -82,14 +107,10 @@ function isCrashpad(entry: ProcessEntry): boolean {
   return executableName(entry) === CRASHPAD;
 }
 
-/**
- * Puppeteer deletes its temporary profile only when it closes the browser
- * itself, so an orphan's profile (hundreds of MB) would stay in TMPDIR.
- */
+/** The temporary profile puppeteer created for this browser, if any. */
 export function puppeteerProfileDir(entry: ProcessEntry): string | null {
   const dir = /--user-data-dir=(\S+)/.exec(entry.args)?.[1];
-  return dir && isAbsolute(dir) &&
-      basename(dir).startsWith("puppeteer_dev_chrome_profile-")
+  return dir && isAbsolute(dir) && basename(dir).startsWith(PROFILE_PREFIX)
     ? dir
     : null;
 }
@@ -180,6 +201,7 @@ function formatAge(seconds: number): string {
 
 export class OrphanBrowserReaper {
   private readonly minAgeSec: number;
+  private readonly profileMinAgeMs: number;
   private readonly graceMs: number;
   private readonly intervalMs: number;
   private readonly listProcesses: () => Promise<ProcessEntry[]>;
@@ -187,12 +209,14 @@ export class OrphanBrowserReaper {
   private readonly kill: (id: number, signal: Deno.Signal) => void;
   private readonly removeDir: (path: string) => Promise<void>;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly now: () => number;
   private readonly log: (message: string) => void;
   private running: Promise<BrowserReapTarget[]> | null = null;
   private timer?: number;
 
   constructor(private readonly options: BrowserReaperOptions) {
     this.minAgeSec = options.minAgeSec ?? 60;
+    this.profileMinAgeMs = options.profileMinAgeMs ?? 60 * 60_000;
     this.graceMs = options.graceMs ?? 5000;
     this.intervalMs = options.intervalMs ?? 5 * 60_000;
     this.listProcesses = options.listProcesses ?? listProcessesWithPs;
@@ -202,6 +226,7 @@ export class OrphanBrowserReaper {
       ((path) => Deno.remove(path, { recursive: true }));
     this.sleep = options.sleep ??
       ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.now = options.now ?? Date.now;
     this.log = options.log ?? console.log;
   }
 
@@ -240,51 +265,88 @@ export class OrphanBrowserReaper {
   }
 
   private async reap(): Promise<BrowserReapTarget[]> {
-    const targets = selectBrowserReapTargets(await this.snapshot(), {
+    let processes = await this.snapshot();
+    const targets = selectBrowserReapTargets(processes, {
       worktreesDir: this.options.worktreesDir,
       isThreadRunning: this.options.isThreadRunning,
       minAgeSec: this.minAgeSec,
     });
-    if (targets.length === 0) return targets;
 
-    for (const target of targets) {
-      const { process } = target;
-      this.log(
-        `[BrowserReaper] thread ${target.threadId}: SIGTERM ${
-          target.killId < 0 ? "process group" : "pid"
-        } ${process.pid} (${executableName(process)}, started ${
-          formatAge(process.elapsedSec)
-        } ago, parent gone)`,
-      );
-      this.signal(target, "SIGTERM");
-    }
-
-    await this.sleep(this.graceMs);
-    const alive = new Map(
-      (await this.listProcesses()).map((entry) => [entry.pid, entry]),
-    );
-    for (const target of targets) {
-      const now = alive.get(target.process.pid);
-      if (now?.args === target.process.args) {
+    if (targets.length > 0) {
+      for (const target of targets) {
+        const { process } = target;
         this.log(
-          `[BrowserReaper] pid ${target.process.pid} ignored SIGTERM; SIGKILL`,
+          `[BrowserReaper] thread ${target.threadId}: SIGTERM ${
+            target.killId < 0 ? "process group" : "pid"
+          } ${process.pid} (${executableName(process)}, started ${
+            formatAge(process.elapsedSec)
+          } ago, parent gone)`,
         );
-        this.signal(target, "SIGKILL");
+        this.signal(target, "SIGTERM");
       }
-    }
-    for (const target of targets) {
-      const dir = puppeteerProfileDir(target.process);
-      if (!dir) continue;
-      try {
-        await this.removeDir(dir);
-        this.log(`[BrowserReaper] removed ${dir}`);
-      } catch (error) {
-        if (!(error instanceof Deno.errors.NotFound)) {
-          this.log(`[BrowserReaper] could not remove ${dir}: ${error}`);
+
+      await this.sleep(this.graceMs);
+      processes = await this.listProcesses();
+      const alive = new Map(processes.map((entry) => [entry.pid, entry]));
+      for (const target of targets) {
+        const now = alive.get(target.process.pid);
+        if (now?.args === target.process.args) {
+          this.log(
+            `[BrowserReaper] pid ${target.process.pid} ignored SIGTERM; SIGKILL`,
+          );
+          this.signal(target, "SIGKILL");
         }
       }
+      for (const target of targets) {
+        const dir = puppeteerProfileDir(target.process);
+        if (dir) await this.removeProfile(dir, "its browser was stopped");
+      }
     }
+
+    await this.removeUnusedProfiles(processes);
     return targets;
+  }
+
+  /** Old puppeteer profiles in the bot's TMPDIR that no process refers to. */
+  private async removeUnusedProfiles(
+    processes: readonly ProcessEntry[],
+  ): Promise<void> {
+    const root = this.options.profileRoot;
+    if (!root) return;
+    const inUse = processes.map((entry) => entry.args).join("\n");
+    let entries: Deno.DirEntry[];
+    try {
+      entries = await Array.fromAsync(Deno.readDir(root));
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory || !entry.name.startsWith(PROFILE_PREFIX)) {
+        continue;
+      }
+      const dir = join(root, entry.name);
+      if (inUse.includes(dir)) continue;
+      const modified = (await Deno.lstat(dir).catch(() => null))?.mtime;
+      if (!modified) continue;
+      const ageMs = this.now() - modified.getTime();
+      if (ageMs < this.profileMinAgeMs) continue;
+      await this.removeProfile(
+        dir,
+        `unused, last changed ${formatAge(ageMs / 1000)} ago`,
+      );
+    }
+  }
+
+  private async removeProfile(dir: string, reason: string): Promise<void> {
+    try {
+      await this.removeDir(dir);
+      this.log(`[BrowserReaper] removed ${dir} (${reason})`);
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) {
+        this.log(`[BrowserReaper] could not remove ${dir}: ${error}`);
+      }
+    }
   }
 
   private signal(target: BrowserReapTarget, signal: Deno.Signal): void {

@@ -1,5 +1,7 @@
 import { assertEquals } from "std/assert/mod.ts";
+import { join } from "std/path/mod.ts";
 import {
+  botOwnedTempDir,
   OrphanBrowserReaper,
   parsePsOutput,
   type ProcessEntry,
@@ -211,4 +213,81 @@ Deno.test("OrphanBrowserReaper: 対象がなければ何も送らない", async 
   });
   assertEquals(await reaper.sweep(), []);
   assertEquals(signals, []);
+});
+
+Deno.test("botOwnedTempDir: Botだけが使うTMPDIRだけを返す", () => {
+  assertEquals(
+    botOwnedTempDir("/tmp/nix-shell.5SNZ0A/"),
+    "/tmp/nix-shell.5SNZ0A",
+  );
+  assertEquals(botOwnedTempDir("/tmp"), null);
+  assertEquals(botOwnedTempDir("/tmp/"), null);
+  assertEquals(botOwnedTempDir("/var/tmp"), null);
+  assertEquals(botOwnedTempDir("relative/tmp"), null);
+  assertEquals(botOwnedTempDir(""), null);
+});
+
+Deno.test("OrphanBrowserReaper: Botの一時ディレクトリにある古い未使用プロファイルだけを消す", async () => {
+  const root = await Deno.makeTempDir({ prefix: "reaper_profiles_" });
+  try {
+    const old = new Date(Date.now() - 2 * 3600_000);
+    const make = async (name: string, isOld: boolean) => {
+      const dir = join(root, name);
+      await Deno.mkdir(join(dir, "Default"), { recursive: true });
+      if (isOld) await Deno.utime(dir, old, old);
+      return dir;
+    };
+    await make("puppeteer_dev_chrome_profile-old", true);
+    const inUse = await make("puppeteer_dev_chrome_profile-inuse", true);
+    await make("puppeteer_dev_chrome_profile-new", false);
+    await make("playwright_chromiumdev_profile-old", true);
+    const file = join(root, "puppeteer_dev_chrome_profile-file");
+    await Deno.writeTextFile(file, "");
+    await Deno.utime(file, old, old);
+
+    const logs: string[] = [];
+    const options = {
+      worktreesDir: WORKTREES,
+      isThreadRunning: () => false,
+      // A live browser outside the worktrees still uses this profile.
+      listProcesses: () =>
+        Promise.resolve([
+          proc(
+            900,
+            1,
+            `${CHROMIUM} --headless=new --user-data-dir=${inUse}`,
+            null,
+          ),
+        ]),
+      readCwd: () => Promise.resolve(null),
+      kill: () => {
+        throw new Error("must not signal");
+      },
+      sleep: () => Promise.resolve(),
+      log: (message: string) => logs.push(message),
+    };
+    assertEquals(
+      await new OrphanBrowserReaper({ ...options, profileRoot: root }).sweep(),
+      [],
+    );
+    assertEquals(
+      (await Array.fromAsync(Deno.readDir(root))).map((e) => e.name).sort(),
+      [
+        "playwright_chromiumdev_profile-old",
+        "puppeteer_dev_chrome_profile-file",
+        "puppeteer_dev_chrome_profile-inuse",
+        "puppeteer_dev_chrome_profile-new",
+      ],
+    );
+    assertEquals(logs.length, 1);
+
+    // A TMPDIR that does not exist (yet) is not an error.
+    await new OrphanBrowserReaper({
+      ...options,
+      profileRoot: join(root, "missing"),
+    }).sweep();
+    assertEquals(logs.length, 1);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
 });

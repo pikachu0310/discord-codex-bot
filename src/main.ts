@@ -27,7 +27,7 @@ import type {
 } from "./attachments.ts";
 import { Admin } from "./admin/admin.ts";
 import type { AdminError } from "./admin/types.ts";
-import { OrphanBrowserReaper } from "./browser-reaper.ts";
+import { botOwnedTempDir, OrphanBrowserReaper } from "./browser-reaper.ts";
 import {
   type CodexStatusWithAutoUpdateError,
   getCodexStatusWithAutoUpdate,
@@ -364,10 +364,12 @@ const admin = Admin.fromState(
   env.CODEX_APPEND_SYSTEM_PROMPT,
 );
 // Stops headless browsers that Codex's commands left behind once their
-// thread's turn has ended (at startup, after each turn, and every 5 minutes).
+// thread's turn has ended, and removes unused puppeteer profiles from the
+// bot's TMPDIR (at startup, after each turn, and every 5 minutes).
 const browserReaper = new OrphanBrowserReaper({
   worktreesDir: workspaceManager.getWorktreesDir(),
   isThreadRunning: (threadId) => admin.isThreadRunning(threadId),
+  profileRoot: botOwnedTempDir(),
 });
 browserReaper.start();
 const codexStatusProvider = new CodexStatusProvider({

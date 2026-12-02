@@ -261,9 +261,16 @@ Bot は起動時、各ターンの終了後、5 分ごとに、次の条件を�
 - 起動から 1 分以上たっている
 
 プロセスグループへ SIGTERM を送り、5 秒後も残っていれば SIGKILL します。
-同じスレッドの `chrome_crashpad_handler` と、puppeteer が作った一時プロファイル
+同じスレッドの `chrome_crashpad_handler` と、止めたブラウザの一時プロファイル
 （`puppeteer_dev_chrome_profile-*`）も片付けます。実行中のスレッドのブラウザと、
 作業コピーの外で起動したブラウザには触れません。
+
+puppeteer は `browser.close()` を待たずにスクリプトが終わると、一時プロファイル
+（数十〜数百 MB）を消しません。同じ掃除で、Bot の TMPDIR（Codex
+が引き継ぐ。`nix develop` ではシェルごとに専用）にある
+`puppeteer_dev_chrome_profile-*` のうち、どのプロセスも参照しておらず 1
+時間以上更新のないものも消します。TMPDIR が未設定か `/tmp`
+のときは、ほかのプログラムのものと区別できないので消しません。
 
 ## 開発
 
