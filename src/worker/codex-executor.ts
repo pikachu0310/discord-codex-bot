@@ -9,6 +9,7 @@ import { TextLineStream } from "std/streams/text_line_stream.ts";
 import { CODEX, PROCESS } from "../constants.ts";
 import type {
   CodexExecutorError,
+  ExecutionStage,
   PendingQuestion,
   QuestionAnswer,
 } from "./types.ts";
@@ -24,7 +25,7 @@ export interface CodexExecutionOptions {
 }
 
 type ExecutionResult = Result<
-  { code: number; stderr: Uint8Array },
+  { code: number; stderr: Uint8Array; interrupted?: boolean },
   CodexExecutorError
 >;
 
@@ -58,9 +59,13 @@ interface InputRequest {
   index: number;
 }
 
-function failure(error: unknown): ExecutionResult {
+function failure(
+  error: unknown,
+  stage: ExecutionStage = "stream",
+): ExecutionResult {
   return err({
     type: "STREAM_PROCESSING_ERROR",
+    stage,
     error: error instanceof Error ? error.message : String(error),
   });
 }
@@ -196,6 +201,7 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
     threadId: string;
     turnId: string;
     requests: InputRequest[];
+    lastError?: Packet;
     emit: (packet: Packet) => void;
   };
   private ready: Promise<void> = Promise.resolve();
@@ -227,7 +233,10 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
     const emit = (packet: Packet) =>
       onData(new TextEncoder().encode(JSON.stringify(packet) + "\n"));
     let abortTimer: ReturnType<typeof setTimeout> | undefined;
-    const stopped = () => ok({ code: 0, stderr: new Uint8Array() });
+    const stopped = () =>
+      ok({ code: 0, stderr: new Uint8Array(), interrupted: true });
+    let stage: ExecutionStage = "input";
+    let early: Packet[] | undefined;
     const abort = () => {
       const active = this.active;
       if (active?.turnId) {
@@ -252,20 +261,29 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
       }
     };
     try {
-      if (abortSignal?.aborted) return failure("実行が中断されました");
+      if (abortSignal?.aborted) return stopped();
       const preparedInput = this.withAsyncAnswer(options);
       const priorQuestions = this.asyncQuestions;
+      stage = "spawn";
       connection = new AppServerConnection(
         this.spawnProcess(options.cwd),
         (packet) => {
           emit(packet);
-          this.handlePacket(packet, finish);
+          if (ended) return;
+          // Notifications can precede the turn/start response. Only that
+          // response identifies our turn, especially on a resumed thread.
+          if (early) early.push(packet);
+          else this.handlePacket(packet, finish);
         },
-        (error) => finish(failure(error)),
+        (error) =>
+          finish(
+            abortSignal?.aborted ? stopped() : failure(error, "disconnect"),
+          ),
       );
       abortSignal?.addEventListener("abort", abort, { once: true });
       onProcessStart?.(connection.process);
       if (abortSignal?.aborted) return stopped();
+      stage = "initialize";
       await connection.request("initialize", {
         clientInfo: { name: "discord_codex_bot", version: "1.0.0" },
         capabilities: { experimentalApi: true },
@@ -274,8 +292,9 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
       await connection.write({ method: "initialized", params: {} });
       const { model, effort } =
         MODEL_PRESETS[options.modelPreset ?? DEFAULT_MODEL_PRESET];
+      stage = options.sessionId ? "thread/resume" : "thread/start";
       const thread = await connection.request(
-        options.sessionId ? "thread/resume" : "thread/start",
+        stage,
         {
           ...(options.sessionId ? { threadId: options.sessionId } : {}),
           cwd: options.cwd,
@@ -292,6 +311,8 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
       const threadId = (thread.thread as Packet).id as string;
       emit({ type: "thread.started", thread_id: threadId });
       this.active = { connection, threadId, turnId: "", requests: [], emit };
+      stage = "turn/start";
+      early = [];
       const result = await connection.request("turn/start", {
         threadId,
         model,
@@ -299,14 +320,17 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
         input: this.buildInput(preparedInput),
       });
       this.consumeAsyncAnswer(options, priorQuestions);
-      // turn/started can arrive before the response.
-      if (!ended) {
-        this.active.turnId = (result.turn as Packet).id as string;
+      this.active.turnId = (result.turn as Packet).id as string;
+      if (!this.active.turnId) throw new Error("Missing turn id");
+      for (const packet of early) {
+        if (ended) break;
+        this.handlePacket(packet, finish);
       }
+      early = undefined;
       markReady();
       return await completed;
     } catch (error) {
-      return abortSignal?.aborted ? stopped() : failure(error);
+      return abortSignal?.aborted ? stopped() : failure(error, stage);
     } finally {
       clearTimeout(abortTimer);
       abortSignal?.removeEventListener("abort", abort);
@@ -338,11 +362,14 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
     }
     if (request) {
       const question = request.questions[request.index];
-      const choice = /^\d+$/.test(options.prompt.trim())
+      // A numeric button label is already the selected answer.
+      const numbered = !options.questionAnswer &&
+        /^\d+$/.test(options.prompt.trim());
+      const choice = numbered
         ? question.options?.[Number(options.prompt.trim()) - 1]?.label
         : undefined;
       if (
-        /^\d+$/.test(options.prompt.trim()) && question.options?.length &&
+        numbered && question.options?.length &&
         !choice
       ) {
         throw new Error(
@@ -512,26 +539,45 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
     const active = this.active;
     if (!active) return;
     const params = (packet.params ?? {}) as Packet;
-    if (params.threadId && params.threadId !== active.threadId) return;
-    if (packet.method === "turn/started") {
-      active.turnId = (params.turn as Packet).id as string;
+    if (
+      params.threadId && params.threadId !== active.threadId ||
+      params.turnId && params.turnId !== active.turnId
+    ) {
+      if (packet.id !== undefined) {
+        void active.connection.write({
+          id: packet.id,
+          error: { code: -32602, message: "Inactive thread or turn" },
+        }).catch((error) => finish(failure(error)));
+      }
+      return;
+    }
+    if (packet.method === "error" && params.willRetry === false) {
+      active.lastError = params.error as Packet;
+    } else if (
+      packet.method === "thread/closed" || packet.method === "thread/deleted"
+    ) {
+      finish(failure("Thread closed", "disconnect"));
     } else if (packet.method === "turn/completed") {
+      if ((params.turn as Packet).id !== active.turnId) return;
       active.turnId = "";
       active.requests = [];
       const turn = params.turn as Packet;
+      const error = (turn.error as Packet | null) ?? active.lastError;
       if (turn.status === "interrupted") {
         this.asyncQuestions = [];
         active.emit({ type: "result", result: "⛔ Codex実行を中断しました。" });
-        finish(ok({ code: 0, stderr: new Uint8Array() }));
+        finish(ok({ code: 0, stderr: new Uint8Array(), interrupted: true }));
       } else if (
         turn.status === "failed" &&
         ["usageLimitExceeded", "rateLimitExceeded"].includes(
-          String((turn.error as Packet)?.codexErrorInfo),
+          String(error?.codexErrorInfo),
         )
       ) {
         finish(err({ type: "RATE_LIMIT" }));
       } else if (turn.status !== "completed") {
-        finish(failure((turn.error as Packet)?.message ?? "Codex turn failed"));
+        finish(
+          failure(error?.message ?? "Codex turn failed", "turn/completed"),
+        );
       } else {
         finish(ok({ code: 0, stderr: new Uint8Array() }));
       }
@@ -544,9 +590,18 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
     } else if (packet.method === "item/completed") {
       const item = params.item as Packet;
       if (item.type === "agentMessage") {
+        const moderation = item.moderation as Packet | null;
+        const mode = (moderation?.display as Packet | null)?.mode;
+        if (
+          mode === "hide" || mode === "block" ||
+          (moderation?.moderated && mode !== "show")
+        ) {
+          active.emit({ type: "result", result: "この回答は表示できません。" });
+          return;
+        }
         const questions = (item.questions ?? []) as {
           title: string;
-          options?: string[];
+          options?: string[] | null;
         }[];
         // request_user_input_async is delivered as a final_answer item while
         // the turn is still running. Publishing it only at turn end deadlocks

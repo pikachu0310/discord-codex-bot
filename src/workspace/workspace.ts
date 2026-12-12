@@ -462,7 +462,7 @@ export class WorkspaceManager {
     await ensureDirectory(dirname(dir));
     await ensureDirectory(dir);
     const ts = new Date().toISOString().replace(/[:.]/g, "-");
-    const path = join(dir, `${ts}_${sessionId}.jsonl`);
+    const path = join(dir, `${ts}_${crypto.randomUUID()}_${sessionId}.jsonl`);
     await Deno.writeTextFile(path, rawJsonlContent, {
       mode: 0o600,
       createNew: true,

@@ -184,6 +184,9 @@ export class CodexStreamProcessor {
     if (eventType === "item.completed") {
       const item = asRecord(json.item);
       if (!item) return "";
+      if (item.type === "plan" && typeof item.text === "string") {
+        return item.text;
+      }
 
       if (
         item.type === "agent_message" && item.phase !== "commentary" &&

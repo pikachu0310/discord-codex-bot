@@ -180,3 +180,12 @@ Deno.test("partial_answerは進捗にだけ表示する", () => {
   assertEquals(line.text, "途中");
   assertEquals(line.finalText, undefined);
 });
+
+Deno.test("計画だけが返った場合も最終回答を取得できる", () => {
+  const parsed = new CodexStreamProcessor().parseLine(JSON.stringify({
+    type: "item.completed",
+    item: { type: "plan", text: "作業計画" },
+  }));
+  assertEquals(parsed.finalText, "作業計画");
+  assertEquals(parsed.text, undefined);
+});

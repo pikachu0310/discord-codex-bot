@@ -80,8 +80,80 @@ for await (
       threadId: "thread-1",
       turn: { id: "turn-1" },
     });
+    if (scenario === "other-turn") {
+      await notify("turn/completed", {
+        threadId: "thread-1",
+        turn: { id: "old", status: "failed" },
+      });
+    }
     await send({ id: packet.id, result: { turn: { id: "turn-1" } } });
-    if (scenario === "limit") {
+    if (scenario === "other-turn") {
+      await notify("turn/started", {
+        threadId: "thread-1",
+        turn: { id: "other" },
+      });
+      await notify("item/completed", {
+        threadId: "thread-1",
+        turnId: "other",
+        item: { type: "agentMessage", text: "別ターン" },
+      });
+      await notify("turn/completed", {
+        threadId: "thread-1",
+        turn: { id: "other", status: "interrupted" },
+      });
+      await complete();
+    } else if (scenario === "moderation") {
+      for (const mode of ["hide", "block"]) {
+        await notify("item/completed", {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          item: {
+            type: "agentMessage",
+            text: "非表示",
+            questions: [{ title: "非表示", options: null }],
+            moderation: { moderated: true, display: { mode, version: 1 } },
+          },
+        });
+      }
+      await complete();
+    } else if (scenario === "error-limit" || scenario === "retry") {
+      await notify("error", {
+        threadId: "thread-1",
+        turnId: "turn-1",
+        willRetry: scenario === "retry",
+        error: { codexErrorInfo: "rateLimitExceeded" },
+      });
+      await notify("turn/completed", {
+        threadId: "thread-1",
+        turn: {
+          id: "turn-1",
+          status: scenario === "retry" ? "completed" : "failed",
+          error: null,
+        },
+      });
+    } else if (scenario === "server-interrupt") {
+      await complete("interrupted");
+    } else if (scenario === "numeric") {
+      await send({
+        id: "question-request",
+        method: "item/tool/requestUserInput",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          questions: [
+            {
+              id: "count",
+              header: "件数",
+              question: "いくつ？",
+              options: [
+                { label: "2", description: "2件" },
+                { label: "4", description: "4件" },
+              ],
+            },
+          ],
+        },
+      });
+    } else if (scenario === "limit") {
       await notify("turn/completed", {
         threadId: "thread-1",
         turn: {

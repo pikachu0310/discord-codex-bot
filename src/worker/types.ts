@@ -31,10 +31,21 @@ export type WorkerError =
   | { type: "WORKSPACE_ERROR"; operation: string; error: string }
   | { type: "SESSION_LOG_FAILED"; operation: string; error: string };
 
+export type ExecutionStage =
+  | "input"
+  | "spawn"
+  | "initialize"
+  | "thread/resume"
+  | "thread/start"
+  | "turn/start"
+  | "turn/completed"
+  | "disconnect"
+  | "stream";
+
 export type CodexExecutorError =
   | { type: "RATE_LIMIT" }
   | { type: "COMMAND_EXECUTION_FAILED"; code: number; stderr: string }
-  | { type: "STREAM_PROCESSING_ERROR"; error: string };
+  | { type: "STREAM_PROCESSING_ERROR"; error: string; stage?: ExecutionStage };
 
 export interface IWorker {
   processMessage(

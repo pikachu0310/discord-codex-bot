@@ -1,6 +1,6 @@
 import { assertEquals } from "std/assert/mod.ts";
 import { dirname, fromFileUrl } from "std/path/mod.ts";
-import { ok } from "neverthrow";
+import { err, ok } from "neverthrow";
 import type {
   CodexCommandExecutor,
   CodexExecutionOptions,
@@ -551,4 +551,56 @@ Deno.test("Worker: 閉鎖中の追加入力で終了済みの作業を再開し�
     assertEquals(executor.inputs, []);
     assertEquals((await worker.processMessage("再開")).isErr(), true);
   });
+});
+
+Deno.test("セッション発行前の失敗や利用制限も本文なしで記録する", async () => {
+  for (
+    const failure of [
+      { type: "STREAM_PROCESSING_ERROR", stage: "initialize", error: "非公開" },
+      { type: "COMMAND_EXECUTION_FAILED", code: 27, stderr: "非公開" },
+      { type: "RATE_LIMIT" },
+    ] as const
+  ) {
+    const root = await Deno.makeTempDir();
+    try {
+      const ws = new WorkspaceManager(root);
+      await ws.initialize();
+      const worker = new Worker(
+        {
+          workerName: "test",
+          threadId: "123",
+          createdAt: "",
+          lastActiveAt: "",
+          status: "active",
+          repository: { fullName: "owner/repo", org: "owner", repo: "repo" },
+          worktreePath: root,
+        },
+        ws,
+        {
+          executeStreaming: async () => err(failure),
+          sendInput: async () => false,
+        },
+      );
+      assertEquals((await worker.processMessage("秘密")).isErr(), true);
+      const dir = root + "/sessions/owner/repo";
+      const files = await Array.fromAsync(Deno.readDir(dir));
+      assertEquals(files.length, 1);
+      assertEquals(files[0].name.endsWith("_thread-123.jsonl"), true);
+      assertEquals(
+        JSON.parse(await Deno.readTextFile(dir + "/" + files[0].name)),
+        {
+          status: failure.type === "RATE_LIMIT" ? "rate_limited" : "failed",
+          receivedBytes: 0,
+          ...(failure.type === "COMMAND_EXECUTION_FAILED"
+            ? { exitCode: 27 }
+            : {}),
+          ...(failure.type === "STREAM_PROCESSING_ERROR"
+            ? { stage: "initialize" }
+            : {}),
+        },
+      );
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  }
 });

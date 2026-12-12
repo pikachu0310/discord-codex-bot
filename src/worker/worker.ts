@@ -26,6 +26,7 @@ import { MessageFormatter } from "./message-formatter.ts";
 import { SessionLogger } from "./session-logger.ts";
 import { WorkerConfiguration } from "./worker-configuration.ts";
 import type {
+  ExecutionStage,
   IWorker,
   PendingQuestion,
   ProgressCallback,
@@ -254,13 +255,21 @@ export class Worker implements IWorker {
             ? failure.error
             : "")
           : "";
-        const code = execResult.isOk() ? execResult.value.code : undefined;
+        const code = execResult.isOk()
+          ? execResult.value.code
+          : failure?.type === "COMMAND_EXECUTION_FAILED"
+          ? failure.code
+          : undefined;
+        const stage = failure?.type === "STREAM_PROCESSING_ERROR"
+          ? failure.stage
+          : undefined;
         const stderr = execResult.isOk()
           ? new TextDecoder().decode(execResult.value.stderr)
           : "";
         const retryAt = rateLimitTimestamp ??
           extractRateLimitTimestamp(reason + "\n" + stderr);
         if (failure?.type === "RATE_LIMIT" || retryAt !== undefined) {
+          await this.logTurn(receivedBytes, "rate_limited", code, stage);
           return err({
             type: "RATE_LIMIT",
             timestamp: retryAt,
@@ -268,7 +277,7 @@ export class Worker implements IWorker {
             message: MESSAGES.RATE_LIMIT,
           });
         }
-        await this.logTurn(receivedBytes, "failed", code);
+        await this.logTurn(receivedBytes, "failed", code, stage);
         return err({
           type: "CODEX_EXECUTION_FAILED",
           error: code === undefined
@@ -283,8 +292,11 @@ export class Worker implements IWorker {
 
       await this.logTurn(
         receivedBytes,
-        this.abortController.signal.aborted ? "interrupted" : "completed",
+        this.abortController.signal.aborted || execResult.value.interrupted
+          ? "interrupted"
+          : "completed",
       );
+      if (this.closed) return ok("⛔ Codex実行を中断しました。");
       const saved = await this.save();
       if (saved.isErr()) return err(saved.error);
 
@@ -353,13 +365,14 @@ export class Worker implements IWorker {
 
   private async logTurn(
     receivedBytes: number,
-    status: "failed" | "completed" | "interrupted",
+    status: "failed" | "completed" | "interrupted" | "rate_limited",
     exitCode?: number,
+    stage?: ExecutionStage,
   ) {
     const result = await this.sessionLogger.saveRawJsonlOutput(
       this.state.repository?.fullName,
-      this.state.sessionId ?? undefined,
-      JSON.stringify({ status, receivedBytes, exitCode }) + "\n",
+      this.state.sessionId ?? "thread-" + this.state.threadId,
+      JSON.stringify({ status, receivedBytes, exitCode, stage }) + "\n",
     );
     if (result.isErr()) {
       console.error("[SessionLogger] failed to save turn metadata");

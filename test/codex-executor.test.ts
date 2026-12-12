@@ -1,3 +1,5 @@
+import { fromFileUrl } from "std/path/mod.ts";
+import { spawnCodex } from "../src/utils/codex-process.ts";
 import { isModelPreset, MODEL_PRESETS } from "../src/model-presets.ts";
 import type { CodexExecutionOptions } from "../src/worker/codex-executor.ts";
 import { assertEquals, assertRejects } from "std/assert/mod.ts";
@@ -13,20 +15,18 @@ function setup(scenario: string) {
   const packets: Record<string, unknown>[] = [];
   const notifications = new Map<string, ReturnType<typeof deferred<void>>>();
   const executor = new DefaultCodexCommandExecutor((cwd) =>
-    new Deno.Command(Deno.execPath(), {
-      args: [
+    spawnCodex(
+      [
         "run",
         "--quiet",
         "--allow-run",
         "--allow-read",
-        new URL("./fake-app-server.ts", import.meta.url).pathname,
+        fromFileUrl(new URL("./fake-app-server.ts", import.meta.url)),
         scenario,
       ],
       cwd,
-      stdin: "piped",
-      stdout: "piped",
-      stderr: "piped",
-    }).spawn()
+      Deno.execPath(),
+    )
   );
   return {
     executor,
@@ -158,6 +158,7 @@ for (
   const scenario of ["complete", "wrapper", "failed", "exit", "disconnect"]
 ) {
   Deno.test(`App Server: ${scenario}でも接続とプロセスを解放する`, async () => {
+    if (scenario === "wrapper" && Deno.build.os === "windows") return;
     const test = setup(scenario);
     const result = await test.run();
     assertEquals(
@@ -402,7 +403,7 @@ Deno.test("App Server: 起動コールバック内の中断で初期化を進め
       args: [
         "run",
         "--quiet",
-        new URL("./fake-app-server.ts", import.meta.url).pathname,
+        fromFileUrl(new URL("./fake-app-server.ts", import.meta.url)),
         "complete",
       ],
       stdin: "piped",
@@ -420,4 +421,75 @@ Deno.test("App Server: 起動コールバック内の中断で初期化を進め
     packets.map((data) => JSON.parse(new TextDecoder().decode(data)).type),
     ["result"],
   );
+});
+
+Deno.test("同じスレッドの別ターンの通知で回答が混ざったり終了したりしない", async () => {
+  const t = setup("other-turn");
+  assertEquals((await t.run()).isOk(), true);
+  assertEquals(
+    t.packets.filter((p) => p.type === "item.completed" || p.type === "result")
+      .map((p) => p.item),
+    [{ type: "agent_message", phase: "final_answer", text: "最終返信です。" }],
+  );
+});
+
+Deno.test("表示を禁止された回答と質問をDiscord向けに変換しない", async () => {
+  const t = setup("moderation");
+  assertEquals((await t.run()).isOk(), true);
+  assertEquals(t.executor.getPendingQuestions(), []);
+  assertEquals(
+    JSON.stringify(t.packets.filter((p) => p.type)).includes("非表示"),
+    false,
+  );
+});
+
+Deno.test("再試行と利用制限、サーバー側の中断を区別する", async () => {
+  assertEquals((await setup("retry").run()).isOk(), true);
+  assertEquals(
+    (await setup("error-limit").run())._unsafeUnwrapErr().type,
+    "RATE_LIMIT",
+  );
+  assertEquals(
+    (await setup("server-interrupt").run())._unsafeUnwrap().interrupted,
+    true,
+  );
+});
+
+Deno.test("数字のボタンラベルを選択肢番号として再解釈しない", async () => {
+  const t = setup("numeric");
+  const run = t.run();
+  await t.wait("question");
+  const [question] = t.executor.getPendingQuestions();
+  await t.executor.sendInput({
+    cwd: Deno.cwd(),
+    prompt: "",
+    questionAnswer: { questionId: question.id, optionIndex: 0 },
+  });
+  await run;
+  assertEquals(t.params("test/answer"), {
+    answers: { count: { answers: ["2"] } },
+  });
+});
+
+Deno.test("並行する別プロセスのターンを中断せず入力を受け付ける", async () => {
+  const first = setup("steer");
+  const second = setup("steer");
+  const stop = new AbortController();
+  const cleanup = new AbortController();
+  const a = first.run(stop.signal);
+  const b = second.run(cleanup.signal);
+  try {
+    await Promise.all([first.wait("test/ready"), second.wait("test/ready")]);
+    stop.abort();
+    assertEquals((await a)._unsafeUnwrap().interrupted, true);
+    assertEquals(
+      await second.executor.sendInput({ prompt: "続行", cwd: Deno.cwd() }),
+      true,
+    );
+    assertEquals((await b).isOk(), true);
+  } finally {
+    stop.abort();
+    cleanup.abort();
+    await Promise.all([a, b]);
+  }
 });
