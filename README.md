@@ -207,7 +207,7 @@ WORK_BASE_DIR/
 ├── threads/        # Discord スレッド情報
 ├── workers/        # Worker 状態
 ├── admin/          # Admin 状態
-├── sessions/       # Codex の生 JSONL 出力
+├── sessions/       # ターンの結果と受信バイト数（JSONL）
 ├── attachments/    # Discord 添付ファイル
 ├── temp/           # Codex CLI に渡す一時ファイル
 └── audit/          # 監査ログ
@@ -226,7 +226,7 @@ WORK_BASE_DIR/
 
 Discordへ送るのは、Codexの進捗メッセージ・質問・最終回答です。
 コマンドの標準出力・標準エラー、ツールの結果、推論や未知のイベントは返信しません。
-最終回答は途中経過と重複させずに送信し、生の通信ログは従来どおり
+最終回答は途中経過と重複させずに送信し、本文・ツール出力・標準エラーを除いたターンの結果と受信バイト数だけを
 `WORK_BASE_DIR/sessions/` に保存します。 利用枠は `account/rateLimits/read`
 から取得します。
 

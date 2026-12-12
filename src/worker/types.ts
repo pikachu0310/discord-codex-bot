@@ -32,6 +32,7 @@ export type WorkerError =
   | { type: "SESSION_LOG_FAILED"; operation: string; error: string };
 
 export type CodexExecutorError =
+  | { type: "RATE_LIMIT" }
   | { type: "COMMAND_EXECUTION_FAILED"; code: number; stderr: string }
   | { type: "STREAM_PROCESSING_ERROR"; error: string };
 

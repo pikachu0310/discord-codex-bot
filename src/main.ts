@@ -38,9 +38,8 @@ import {
   formatCodexStatus,
   formatCodexStatusDelta,
   formatCodexStatusPresence,
-  stripTerminalControlSequences,
 } from "./codex-status.ts";
-import { type CodexUpdateError, updateCodexCli } from "./codex-update.ts";
+import { updateCodexCli } from "./codex-update.ts";
 import { MESSAGES } from "./constants.ts";
 import { getEnv } from "./env.ts";
 import {
@@ -69,18 +68,6 @@ function chunkDiscordContent(content: string): string[] {
   );
 }
 
-const MAX_ERROR_DETAIL_LENGTH = 6000;
-
-function formatErrorDetail(detail: string): string {
-  const normalized = detail.trim() || "(詳細なし)";
-  if (normalized.length <= MAX_ERROR_DETAIL_LENGTH) {
-    return normalized;
-  }
-  return `${
-    normalized.slice(0, MAX_ERROR_DETAIL_LENGTH)
-  }\n...詳細が長すぎるため省略しました`;
-}
-
 function formatAdminErrorForDiscord(error: AdminError): string {
   switch (error.type) {
     case "WORKER_NOT_FOUND":
@@ -92,26 +79,20 @@ function formatAdminErrorForDiscord(error: AdminError): string {
       return [
         "エラー: WORKER_CREATE_FAILED",
         `スレッドID: ${error.threadId}`,
-        `詳細: ${formatErrorDetail(error.reason)}`,
       ].join("\n");
     case "CODEX_EXECUTION_FAILED":
       return [
         "エラー: CODEX_EXECUTION_FAILED",
         `スレッドID: ${error.threadId}`,
-        "詳細:",
-        formatErrorDetail(error.error),
       ].join("\n");
     case "WORKSPACE_ERROR":
       return [
         "エラー: WORKSPACE_ERROR",
         `操作: ${error.operation}`,
-        "詳細:",
-        formatErrorDetail(error.error),
       ].join("\n");
     case "RATE_LIMIT":
       return [
         "エラー: RATE_LIMIT",
-        `詳細: ${formatErrorDetail(error.message)}`,
       ].join("\n");
   }
 }
@@ -142,13 +123,7 @@ function getThreadSendContent(payload: Parameters<ThreadChannel["send"]>[0]) {
 }
 
 function logThreadSend(thread: ThreadChannel, content: string) {
-  const channelName = thread.parent?.name ?? "-";
-  console.log(formatDiscordSendLog(
-    thread.guild.name,
-    channelName,
-    thread.name,
-    content,
-  ));
+  console.log(formatDiscordSendLog(thread.id, content.length));
 }
 
 async function sendThreadMessage(
@@ -193,9 +168,7 @@ async function refreshQuestionButtons(threadId: string) {
     if (pending.has(id)) continue;
     await entry.message.edit({
       components: buildQuestionButtons(entry.question, true),
-    }).catch((error) =>
-      console.error("[QuestionButtons] disable failed", error)
-    );
+    }).catch((_error) => console.error("[QuestionButtons] disable failed"));
     messages.delete(id);
   }
   if (!messages.size) questionMessages.delete(threadId);
@@ -324,15 +297,11 @@ async function handleQuestionButton(interaction: ButtonInteraction) {
   }
 }
 
-function formatUnknownError(error: unknown): string {
-  if (error instanceof Error) {
-    return error.stack ?? error.message;
-  }
-  return String(error);
-}
-
-function logUnexpectedError(context: string, error: unknown): void {
-  console.error(`[${context}] unexpected error`, formatUnknownError(error));
+function logUnexpectedError(context: string, error: unknown) {
+  console.error(
+    "[" + context + "] unexpected error",
+    error instanceof Error ? error.name : "unknown",
+  );
 }
 
 async function runSafely(
@@ -470,7 +439,7 @@ client.once(Events.ClientReady, (readyClient) => {
 
     const restoreResult = await admin.restoreActiveThreads();
     if (restoreResult.isErr()) {
-      console.error("スレッド復旧中にエラー:", restoreResult.error);
+      console.error("スレッド復旧中にエラー:", restoreResult.error.type);
     }
 
     const rest = new REST({ version: "10" }).setToken(env.DISCORD_TOKEN);
@@ -651,9 +620,7 @@ async function handleSlashCommand(interaction: ChatInputCommandInteraction) {
       }
     } catch (error) {
       await interaction.editReply(
-        `内部クローズは完了しましたが、Discordスレッドのクローズに失敗しました: ${
-          (error as Error).message
-        }`,
+        "内部クローズは完了しましたが、Discordスレッドのクローズに失敗しました。",
       );
       return;
     }
@@ -704,53 +671,12 @@ async function getAndApplyCodexStatus(cwd: string) {
   if (result.isErr()) {
     console.error(
       "[CodexStatus] failed",
-      formatCodexStatusErrorForLog(result.error),
+      result.error.type,
     );
     return result;
   }
   updateDiscordPresence(result.value);
   return result;
-}
-
-function formatCodexStatusErrorForLog(
-  error: CodexStatusWithAutoUpdateError,
-): CodexStatusWithAutoUpdateError {
-  if (error.type === "AUTO_UPDATE_FAILED") {
-    return {
-      ...error,
-      statusError: formatCodexStatusErrorForLog(
-        error.statusError,
-      ) as typeof error.statusError,
-      updateError: formatCodexUpdateErrorForLog(error.updateError),
-    };
-  }
-  if (!("output" in error)) {
-    return error;
-  }
-  return {
-    ...error,
-    output: truncateLogOutput(error.output),
-  };
-}
-
-function formatCodexUpdateErrorForLog(
-  error: CodexUpdateError,
-): CodexUpdateError {
-  if (!("output" in error)) {
-    return error;
-  }
-  return {
-    ...error,
-    output: truncateLogOutput(error.output),
-  };
-}
-
-function truncateLogOutput(output: string): string {
-  const cleaned = stripTerminalControlSequences(output)
-    .replace(/\s+/g, " ")
-    .trim();
-  if (cleaned.length <= 10) return cleaned;
-  return `${cleaned.slice(0, 10)}...`;
 }
 
 function formatCodexStatusError(
@@ -831,7 +757,7 @@ async function handleActiveThreads(interaction: ChatInputCommandInteraction) {
       });
       sentThreads.push(channel.name);
     } catch (error) {
-      failedThreads.push(`${threadId}: ${(error as Error).message}`);
+      failedThreads.push(`${threadId}: 送信に失敗しました`);
     }
   }
 
@@ -955,7 +881,7 @@ client.on(Events.MessageCreate, (message) => {
         await workspaceManager.saveThreadInfo(threadInfo);
       }
     } catch (error) {
-      console.error("[ThreadRename] first-message tracking failed", error);
+      console.error("[ThreadRename] first-message tracking failed");
     }
 
     let lastProgressMessageUrl: string | null = null;
@@ -1131,10 +1057,9 @@ client.on(Events.MessageCreate, (message) => {
             workerState.worktreePath,
             workerResult.value.getModelPreset(),
             env.CODEX_THREAD_NAMING_INSTRUCTIONS,
-            async (error, attempt) => {
+            async (_error, attempt) => {
               console.error(
                 `[ThreadRename] metadata generation failed (attempt ${attempt})`,
-                error,
               );
 
               if (attempt === 1 && canAutoRename) {
@@ -1142,10 +1067,9 @@ client.on(Events.MessageCreate, (message) => {
                 if (fallbackName) {
                   await thread.setName(fallbackName).then(() => {
                     threadInfo.autoRenamedByFirstMessage = true;
-                  }).catch((error) =>
+                  }).catch((_error) =>
                     console.error(
                       "[ThreadRename] fallback rename failed",
-                      error,
                     )
                   );
                 }
@@ -1159,8 +1083,8 @@ client.on(Events.MessageCreate, (message) => {
               (DEFAULT_THREAD_NAME_PATTERN.test(thread.name) ||
                 thread.name === fallbackName)
             ) {
-              await thread.setName(names.value.threadName).catch((error) =>
-                console.error("[ThreadRename] Discord rename failed", error)
+              await thread.setName(names.value.threadName).catch((_error) =>
+                console.error("[ThreadRename] Discord rename failed")
               );
             }
             const branch = await renameInitialBranch(
@@ -1170,14 +1094,17 @@ client.on(Events.MessageCreate, (message) => {
               threadId,
             );
             if (branch.isErr()) {
-              console.error("[ThreadRename] Git rename failed", branch.error);
+              console.error(
+                "[ThreadRename] Git rename failed",
+                branch.error.type,
+              );
             }
             threadInfo.autoRenamedByFirstMessage = true;
           }
           await workspaceManager.saveThreadInfo(threadInfo);
         }
       } catch (error) {
-        console.error("[ThreadRename] post-response rename failed", error);
+        console.error("[ThreadRename] post-response rename failed");
       }
     }
   });

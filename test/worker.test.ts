@@ -253,7 +253,7 @@ Deno.test("Worker: 進捗通知が失敗してもCodex処理は継続する", as
   }
 });
 
-Deno.test("Worker: Codex非ゼロ終了時に診断情報を返してrawログを保存する", async () => {
+Deno.test("Worker: 非ゼロ終了時にも本文や標準エラーを診断やログに残さない", async () => {
   const baseDir = await createTestDir("worker_test_");
   const worktreePath = await createTestDir("worker_worktree_");
   try {
@@ -303,10 +303,17 @@ Deno.test("Worker: Codex非ゼロ終了時に診断情報を返してrawログ�
       throw new Error("expected CODEX_EXECUTION_FAILED");
     }
     assertEquals(error.error.includes("終了コード: 1"), true);
-    assertEquals(error.error.includes("stderr側の失敗理由です。"), true);
-    assertEquals(error.error.includes("result側の失敗理由です。"), true);
-    assertEquals(error.error.includes("stdout側の失敗理由です。"), true);
-    assertEquals(error.error.includes("保存ログ:"), true);
+    assertEquals(error.error.includes("失敗理由"), false);
+    const dir = baseDir + "/sessions/owner/repo";
+    const files = await Array.fromAsync(Deno.readDir(dir));
+    assertEquals(files.length, 1);
+    const log = JSON.parse(await Deno.readTextFile(dir + "/" + files[0].name));
+    assertEquals(log, {
+      status: "failed",
+      exitCode: 1,
+      receivedBytes: log.receivedBytes,
+    });
+    assertEquals(log.receivedBytes > 0, true);
   } finally {
     await Deno.remove(baseDir, { recursive: true });
     await Deno.remove(worktreePath, { recursive: true });

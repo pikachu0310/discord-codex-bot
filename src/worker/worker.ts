@@ -33,46 +33,6 @@ import type {
   WorkerError,
 } from "./types.ts";
 
-const DIAGNOSTIC_SECTION_LIMIT = 1800;
-const DIAGNOSTIC_TEXT_LIMIT = 5000;
-
-interface CodexFailureDetailOptions {
-  exitCode?: number;
-  reason?: string;
-  stderr?: string;
-  rawOutput: string;
-  sessionLogPath?: string | null;
-}
-
-function redactSensitiveText(text: string): string {
-  return text
-    .replace(
-      /((?:PASS(?:WORD)?|TOKEN|SECRET|COOKIE|AUTHORIZATION|API[_-]?KEY|DISCORD_TOKEN)\s*=\s*)[^\n\r]*/gi,
-      "$1[REDACTED]",
-    )
-    .replace(
-      /(auth\[password\]\s*=\s*)[^\s"'&\\]+/gi,
-      "$1[REDACTED]",
-    )
-    .replace(
-      /(password|passwd|token|secret|api[_-]?key)(["'\]\s:=>-]+)[^"',\s&\\]+/gi,
-      "$1$2[REDACTED]",
-    );
-}
-
-function truncateDiagnostic(text: string, limit = DIAGNOSTIC_SECTION_LIMIT) {
-  const trimmed = redactSensitiveText(text).trim();
-  if (trimmed.length <= limit) return trimmed;
-  return `${trimmed.slice(-limit)}\n...前半を省略しました`;
-}
-
-function formatUnknownError(error: unknown): string {
-  if (error instanceof Error) {
-    return error.stack ?? error.message;
-  }
-  return String(error);
-}
-
 export class Worker implements IWorker {
   private readonly configuration: WorkerConfiguration;
   private readonly sessionLogger: SessionLogger;
@@ -131,9 +91,8 @@ export class Worker implements IWorker {
       } catch (error) {
         return err({
           type: "CODEX_EXECUTION_FAILED",
-          error: `追加入力を送信できませんでした: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
+          error:
+            "追加入力を送信できませんでした。質問と回答を確認してください。",
         });
       }
       // The active turn completed while the input was being prepared.
@@ -189,7 +148,7 @@ export class Worker implements IWorker {
     this.codexProcess = null;
 
     let newSessionId: string | null = null;
-    let allOutput = "";
+    let receivedBytes = 0;
     let finalResult = "";
     let pendingBuffer = "";
     let progressTail = Promise.resolve();
@@ -201,7 +160,7 @@ export class Worker implements IWorker {
 
     const onData = (chunk: Uint8Array) => {
       const text = decoder.decode(chunk, { stream: true });
-      allOutput += text;
+      receivedBytes += chunk.byteLength;
       pendingBuffer += text;
       const lines = pendingBuffer.split("\n");
       pendingBuffer = lines.pop() ?? "";
@@ -272,69 +231,48 @@ export class Worker implements IWorker {
         }
       }
 
-      if (execResult.isErr()) {
-        rateLimitTimestamp ??= extractRateLimitTimestamp(
-          allOutput + "\n" +
-            (execResult.error.type === "STREAM_PROCESSING_ERROR"
-              ? execResult.error.error
-              : execResult.error.stderr),
-        );
-        if (rateLimitTimestamp !== undefined) {
+      if (execResult.isErr() || execResult.value.code !== 0) {
+        const failure = execResult.isErr() ? execResult.error : null;
+        const reason = failure
+          ? (failure.type === "COMMAND_EXECUTION_FAILED"
+            ? failure.stderr
+            : failure.type === "STREAM_PROCESSING_ERROR"
+            ? failure.error
+            : "")
+          : "";
+        const code = execResult.isOk() ? execResult.value.code : undefined;
+        const stderr = execResult.isOk()
+          ? new TextDecoder().decode(execResult.value.stderr)
+          : "";
+        const retryAt = rateLimitTimestamp ??
+          extractRateLimitTimestamp(reason + "\n" + stderr);
+        if (failure?.type === "RATE_LIMIT" || retryAt !== undefined) {
           return err({
             type: "RATE_LIMIT",
-            timestamp: rateLimitTimestamp,
-            retryAt: rateLimitTimestamp,
-            message: "Codexのレート制限に達しました。",
+            timestamp: retryAt,
+            retryAt,
+            message: MESSAGES.RATE_LIMIT,
           });
         }
-        const logPath = await this.saveRawCodexOutput(
-          allOutput,
-          newSessionId ?? this.state.sessionId,
-        );
-        return err(
-          await this.createCodexExecutionFailedError({
-            reason: execResult.error.type === "COMMAND_EXECUTION_FAILED"
-              ? execResult.error.stderr
-              : execResult.error.error,
-            rawOutput: allOutput,
-            sessionLogPath: logPath,
-          }),
-        );
-      }
-
-      const { code, stderr } = execResult.value;
-      if (code !== 0) {
-        const stderrText = new TextDecoder().decode(stderr);
-        const ts = rateLimitTimestamp ??
-          extractRateLimitTimestamp([stderrText, allOutput].join("\n"));
-        if (ts !== undefined) {
-          return err({
-            type: "RATE_LIMIT",
-            timestamp: ts,
-            retryAt: ts,
-            message: "Codexのレート制限に達しました。",
-          });
-        }
-        const logPath = await this.saveRawCodexOutput(
-          allOutput,
-          newSessionId ?? this.state.sessionId,
-        );
-        return err(
-          await this.createCodexExecutionFailedError({
-            exitCode: code,
-            stderr: stderrText,
-            rawOutput: allOutput,
-            sessionLogPath: logPath,
-          }),
-        );
+        await this.logTurn(receivedBytes, "failed", code);
+        return err({
+          type: "CODEX_EXECUTION_FAILED",
+          error: code === undefined
+            ? "Codex実行失敗"
+            : "Codex実行失敗 (終了コード: " + code + ")",
+        });
       }
 
       if (newSessionId && newSessionId !== this.state.sessionId) {
         this.state.sessionId = newSessionId;
       }
 
-      await this.saveRawCodexOutput(allOutput, this.state.sessionId);
-      await this.save();
+      await this.logTurn(
+        receivedBytes,
+        this.abortController.signal.aborted ? "interrupted" : "completed",
+      );
+      const saved = await this.save();
+      if (saved.isErr()) return err(saved.error);
 
       return ok(
         this.formatter.formatResponse(
@@ -345,17 +283,8 @@ export class Worker implements IWorker {
       if (error instanceof Error && error.name === "AbortError") {
         return ok("⛔ Codex実行を中断しました。");
       }
-      const logPath = await this.saveRawCodexOutput(
-        allOutput,
-        newSessionId ?? this.state.sessionId,
-      );
-      return err(
-        await this.createCodexExecutionFailedError({
-          reason: error instanceof Error ? error.message : String(error),
-          rawOutput: allOutput,
-          sessionLogPath: logPath,
-        }),
-      );
+      await this.logTurn(receivedBytes, "failed");
+      return err({ type: "CODEX_EXECUTION_FAILED", error: "Codex実行失敗" });
     } finally {
       this.isExecuting = false;
       this.abortController = null;
@@ -374,7 +303,7 @@ export class Worker implements IWorker {
     try {
       await onProgress(content, questions);
     } catch (error) {
-      console.error("[Worker] progress callback failed", error);
+      console.error("[Worker] progress callback failed");
     }
   }
 
@@ -408,118 +337,19 @@ export class Worker implements IWorker {
     };
   }
 
-  private async saveRawCodexOutput(
-    output: string,
-    sessionId?: string | null,
-  ): Promise<string | null> {
+  private async logTurn(
+    receivedBytes: number,
+    status: "failed" | "completed" | "interrupted",
+    exitCode?: number,
+  ) {
     const result = await this.sessionLogger.saveRawJsonlOutput(
       this.state.repository?.fullName,
-      sessionId ?? undefined,
-      redactSensitiveText(output),
+      this.state.sessionId ?? undefined,
+      JSON.stringify({ status, receivedBytes, exitCode }) + "\n",
     );
     if (result.isErr()) {
-      console.error(
-        "[SessionLogger] failed to save Codex output",
-        result.error,
-      );
-      return null;
+      console.error("[SessionLogger] failed to save turn metadata");
     }
-    return result.value;
-  }
-
-  private async createCodexExecutionFailedError(
-    options: CodexFailureDetailOptions,
-  ): Promise<WorkerError> {
-    try {
-      return {
-        type: "CODEX_EXECUTION_FAILED",
-        error: await this.formatCodexFailureDetail(options),
-      };
-    } catch (error) {
-      console.error("[Worker] failed to format Codex failure detail", error);
-      return {
-        type: "CODEX_EXECUTION_FAILED",
-        error: [
-          options.exitCode === undefined
-            ? "Codex実行失敗"
-            : `Codex実行失敗 (終了コード: ${options.exitCode})`,
-          "",
-          "詳細の整形中にエラーが発生しました:",
-          truncateDiagnostic(formatUnknownError(error)),
-        ].join("\n"),
-      };
-    }
-  }
-
-  private async formatCodexFailureDetail(
-    options: CodexFailureDetailOptions,
-  ): Promise<string> {
-    const lines = [
-      options.exitCode === undefined
-        ? "Codex実行失敗"
-        : `Codex実行失敗 (終了コード: ${options.exitCode})`,
-    ];
-
-    if (options.reason?.trim()) {
-      lines.push("", "理由:", truncateDiagnostic(options.reason));
-    }
-
-    if (options.stderr?.trim()) {
-      lines.push("", "stderr:", truncateDiagnostic(options.stderr));
-    }
-
-    const diagnostic = this.extractOutputDiagnostics(options.rawOutput);
-    if (diagnostic) {
-      lines.push("", "Codex出力の手がかり:", diagnostic);
-    }
-
-    if (options.sessionLogPath) {
-      lines.push("", `保存ログ: ${options.sessionLogPath}`);
-    }
-
-    const detail = lines.join("\n").trim();
-    return detail.length <= DIAGNOSTIC_TEXT_LIMIT
-      ? detail
-      : `${
-        detail.slice(0, DIAGNOSTIC_TEXT_LIMIT)
-      }\n...詳細が長すぎるため省略しました`;
-  }
-
-  private extractOutputDiagnostics(rawOutput: string): string {
-    const snippets: string[] = [];
-    for (const line of rawOutput.split("\n")) {
-      if (!line.trim()) continue;
-      const parsed = this.streamProcessor.parseLine(line);
-      const errorText = parsed.json
-        ? this.extractJsonErrorText(parsed.json)
-        : "";
-      const text = [errorText, parsed.finalText, parsed.text]
-        .filter((item) => item && item.trim())
-        .join("\n");
-      if (text.trim()) snippets.push(text.trim());
-    }
-
-    const unique = [...new Set(snippets)].slice(-6);
-    if (unique.length === 0) return "";
-    return truncateDiagnostic(unique.join("\n---\n"));
-  }
-
-  private extractJsonErrorText(json: Record<string, unknown>): string {
-    const error = json.error;
-    if (typeof error === "string") return error;
-    if (error && typeof error === "object") {
-      const obj = error as Record<string, unknown>;
-      return [obj.message, obj.code, obj.type]
-        .filter((item) => typeof item === "string" && item)
-        .join("\n");
-    }
-
-    const type = typeof json.type === "string" ? json.type : "";
-    const message = json.message;
-    if (type.toLowerCase().includes("error") && typeof message === "string") {
-      return message;
-    }
-    return "";
   }
 
   isRunning(): boolean {

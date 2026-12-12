@@ -12,13 +12,6 @@ import { WorkerManager } from "./worker-manager.ts";
 import { MessageRouter, type MessageRouterError } from "./message-router.ts";
 import { RateLimitManager } from "./rate-limit-manager.ts";
 
-function formatUnknownError(error: unknown): string {
-  if (error instanceof Error) {
-    return error.stack ?? error.message;
-  }
-  return String(error);
-}
-
 export class Admin implements IAdmin {
   private readonly workerManager: WorkerManager;
   private readonly rateLimitManager: RateLimitManager;
@@ -62,7 +55,7 @@ export class Admin implements IAdmin {
       }
       const restored = await this.workerManager.restoreThread(threadInfo);
       if (restored.isErr()) {
-        console.error("[Admin] thread restore failed", restored.error);
+        console.error("[Admin] thread restore failed", restored.error.type);
       }
     }
     return ok(undefined);
@@ -125,7 +118,7 @@ export class Admin implements IAdmin {
       return err({
         type: "CODEX_EXECUTION_FAILED" as const,
         threadId,
-        error: `Message routing rejected: ${formatUnknownError(error)}`,
+        error: "メッセージの処理に失敗しました。",
       });
     }
     if (result.isErr()) {
