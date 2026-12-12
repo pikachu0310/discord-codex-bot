@@ -146,7 +146,7 @@ Deno.test("puppeteerProfileDir: puppeteerが作った一時プロファイルだ
   );
 });
 
-Deno.test("OrphanBrowserReaper: SIGTERMで残ったものだけをSIGKILLし、一時プロファイルを消す", async () => {
+Deno.test("OrphanBrowserReaper: SIGTERMで残ったものだけをSIGKILLし、引数にあるパスは消さない", async () => {
   const signals: [number, Deno.Signal][] = [];
   const removed: string[] = [];
   const logs: string[] = [];
@@ -191,9 +191,9 @@ Deno.test("OrphanBrowserReaper: SIGTERMで残ったものだけをSIGKILLし、�
     [310, "SIGTERM"],
     [-300, "SIGKILL"],
   ]);
-  assertEquals(removed, [300, 400, 600, 700].map(profile));
+  assertEquals(removed, []);
   // 6 SIGTERM, 1 SIGKILL, 3 removals (400's profile was already gone).
-  assertEquals(logs.length, 10);
+  assertEquals(logs.length, 7);
 });
 
 Deno.test("OrphanBrowserReaper: 対象がなければ何も送らない", async () => {
@@ -290,4 +290,21 @@ Deno.test("OrphanBrowserReaper: Botの一時ディレクトリにある古い未
   } finally {
     await Deno.remove(root, { recursive: true });
   }
+});
+
+Deno.test("停止猶予中にスレッドが再開した場合は強制終了しない", async () => {
+  let running = false;
+  const signals: Deno.Signal[] = [];
+  await new OrphanBrowserReaper({
+    worktreesDir: WORKTREES,
+    isThreadRunning: () => running,
+    listProcesses: async () => [proc(200, 1, headless(200), null)],
+    readCwd: async () => WORKTREES + "/thread",
+    kill: (_id, signal) => signals.push(signal),
+    sleep: async () => {
+      running = true;
+    },
+    log: () => {},
+  }).sweep();
+  assertEquals(signals, ["SIGTERM"]);
 });

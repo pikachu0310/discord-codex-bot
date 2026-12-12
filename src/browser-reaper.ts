@@ -286,23 +286,28 @@ export class OrphanBrowserReaper {
       }
 
       await this.sleep(this.graceMs);
-      processes = await this.listProcesses();
+      processes = await this.snapshot();
       const alive = new Map(processes.map((entry) => [entry.pid, entry]));
       for (const target of targets) {
         const now = alive.get(target.process.pid);
-        if (now?.args === target.process.args) {
+        if (
+          now?.args === target.process.args &&
+          now.pgid === target.process.pgid &&
+          now.elapsedSec >= target.process.elapsedSec &&
+          threadIdForCwd(now.cwd, this.options.worktreesDir) ===
+            target.threadId &&
+          !this.options.isThreadRunning(target.threadId)
+        ) {
           this.log(
             `[BrowserReaper] pid ${target.process.pid} ignored SIGTERM; SIGKILL`,
           );
           this.signal(target, "SIGKILL");
         }
       }
-      for (const target of targets) {
-        const dir = puppeteerProfileDir(target.process);
-        if (dir) await this.removeProfile(dir, "its browser was stopped");
-      }
     }
 
+    // Never take deletion paths from command lines. Profiles can be shared
+    // or still in use if termination failed.
     await this.removeUnusedProfiles(processes);
     return targets;
   }
@@ -312,7 +317,8 @@ export class OrphanBrowserReaper {
     processes: readonly ProcessEntry[],
   ): Promise<void> {
     const root = this.options.profileRoot;
-    if (!root) return;
+    if (!root || botOwnedTempDir(root) !== root) return;
+    if (await Deno.realPath(root).catch(() => null) !== root) return;
     const inUse = processes.map((entry) => entry.args).join("\n");
     let entries: Deno.DirEntry[];
     try {
