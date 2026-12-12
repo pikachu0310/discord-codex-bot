@@ -1,6 +1,6 @@
 import type { ModelPresetId } from "../model-presets.ts";
 import { ensureDir } from "std/fs/mod.ts";
-import { join, resolve } from "std/path/mod.ts";
+import { dirname, join, resolve } from "std/path/mod.ts";
 import {
   type AttachmentDownloadInput,
   isCodexImageAttachment,
@@ -64,6 +64,29 @@ interface WorkspaceConfig {
   tempDir: string;
 }
 
+function safeId(value: string) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(value)) throw new Error("Invalid workspace ID");
+  return value;
+}
+
+async function ensureDirectory(dir: string) {
+  await ensureDir(dir);
+  if (!(await Deno.lstat(dir)).isDirectory) {
+    throw new Error("Expected a directory");
+  }
+}
+
+async function writeJson(path: string, value: unknown) {
+  const tmp = await Deno.makeTempFile({ dir: dirname(path), suffix: ".tmp" });
+  try {
+    await Deno.writeTextFile(tmp, JSON.stringify(value, null, 2));
+    await Deno.rename(tmp, path);
+  } catch (error) {
+    await Deno.remove(tmp).catch(() => {});
+    throw error;
+  }
+}
+
 export class WorkspaceManager {
   private readonly config: WorkspaceConfig;
 
@@ -84,15 +107,15 @@ export class WorkspaceManager {
   }
 
   async initialize(): Promise<void> {
-    await ensureDir(this.config.repositoriesDir);
-    await ensureDir(this.config.worktreesDir);
-    await ensureDir(this.config.threadsDir);
-    await ensureDir(this.config.workersDir);
-    await ensureDir(this.config.adminDir);
-    await ensureDir(this.config.sessionsDir);
-    await ensureDir(this.config.auditDir);
-    await ensureDir(this.config.attachmentsDir);
-    await ensureDir(this.config.tempDir);
+    await ensureDirectory(this.config.repositoriesDir);
+    await ensureDirectory(this.config.worktreesDir);
+    await ensureDirectory(this.config.threadsDir);
+    await ensureDirectory(this.config.workersDir);
+    await ensureDirectory(this.config.adminDir);
+    await ensureDirectory(this.config.sessionsDir);
+    await ensureDirectory(this.config.auditDir);
+    await ensureDirectory(this.config.attachmentsDir);
+    await ensureDirectory(this.config.tempDir);
   }
 
   getBaseDir(): string {
@@ -104,6 +127,10 @@ export class WorkspaceManager {
   }
 
   getRepositoryPath(org: string, repo: string): string {
+    if (
+      !/^[a-zA-Z0-9_-]+$/.test(org) || !/^[a-zA-Z0-9_.-]+$/.test(repo) ||
+      repo === "." || repo === ".."
+    ) throw new Error("Invalid repository");
     return join(this.config.repositoriesDir, org, repo);
   }
 
@@ -112,7 +139,7 @@ export class WorkspaceManager {
   }
 
   getWorktreePath(threadId: string): string {
-    return join(this.config.worktreesDir, threadId);
+    return join(this.config.worktreesDir, safeId(threadId));
   }
 
   getAttachmentsDir(): string {
@@ -127,7 +154,7 @@ export class WorkspaceManager {
     prefix?: string;
     suffix?: string;
   } = {}): Promise<string> {
-    await ensureDir(this.config.tempDir);
+    await ensureDirectory(this.config.tempDir);
     return await Deno.makeTempFile({
       dir: this.config.tempDir,
       prefix: options.prefix,
@@ -136,7 +163,11 @@ export class WorkspaceManager {
   }
 
   getMessageAttachmentsDir(threadId: string, messageId: string): string {
-    return join(this.config.attachmentsDir, threadId, messageId);
+    return join(
+      this.config.attachmentsDir,
+      safeId(threadId),
+      safeId(messageId),
+    );
   }
 
   async saveMessageAttachments(
@@ -149,40 +180,50 @@ export class WorkspaceManager {
     }
 
     const dir = this.getMessageAttachmentsDir(threadId, messageId);
-    await ensureDir(dir);
+    await ensureDirectory(this.config.attachmentsDir);
+    await ensureDirectory(dirname(dir));
+    await ensureDirectory(dir);
 
     const savedAttachments: SavedAttachment[] = [];
     for (let index = 0; index < attachments.length; index++) {
       const attachment = attachments[index];
       const originalName = attachment.name ?? `attachment-${index + 1}`;
       const safeName = sanitizeAttachmentFileName(originalName);
-      const safeId = sanitizeAttachmentFileName(attachment.id);
+      const attachmentId = safeId(attachment.id);
       const savedName = `${
         String(index + 1).padStart(3, "0")
-      }_${safeId}_${safeName}`;
+      }_${attachmentId}_${safeName}`;
       const path = join(dir, savedName);
 
-      const response = await fetch(attachment.url);
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => {});
-        throw new Error(
-          `Attachment download failed: ${attachment.url} (${response.status})`,
-        );
+      const url = new URL(attachment.url);
+      if (
+        !["https://cdn.discordapp.com", "https://media.discordapp.net"]
+          .includes(url.origin) ||
+        url.username || url.password ||
+        !url.pathname.startsWith("/attachments/")
+      ) {
+        throw new Error("Invalid Discord attachment URL");
       }
-      if (!response.body) {
-        throw new Error(`Attachment response has no body: ${attachment.url}`);
-      }
-
       const temporaryPath = await Deno.makeTempFile({
         dir,
         prefix: ".attachment-",
         suffix: ".tmp",
       });
+      let response: Response | undefined;
       try {
+        response = await fetch(url, {
+          redirect: "error",
+          signal: AbortSignal.timeout(60000),
+        });
+        if (!response.ok || !response.body) {
+          throw new Error(
+            "Attachment download failed (" + response.status + ")",
+          );
+        }
         await Deno.writeFile(temporaryPath, response.body);
         await Deno.rename(temporaryPath, path);
       } catch (error) {
-        await response.body.cancel().catch(() => {});
+        await response?.body?.cancel().catch(() => {});
         try {
           await Deno.remove(temporaryPath);
         } catch (cleanupError) {
@@ -203,16 +244,12 @@ export class WorkspaceManager {
         path,
         contentType: attachment.contentType,
         size: attachment.size,
-        url: attachment.url,
+        url: url.origin + url.pathname,
         isImage: isCodexImageAttachment(originalName, attachment.contentType),
       });
     }
 
-    await Deno.writeTextFile(
-      join(dir, "attachments.json"),
-      JSON.stringify(savedAttachments, null, 2),
-    );
-
+    await writeJson(join(dir, "attachments.json"), savedAttachments);
     return savedAttachments;
   }
 
@@ -226,18 +263,19 @@ export class WorkspaceManager {
     }
     const workerState = await this.loadWorkerState(threadId);
     const workerName = workerState?.workerName ?? threadId;
-    const result = await createWorktreeCopy(
-      repositoryPath,
-      workerName,
-      worktreePath,
-    );
-    if (result.isErr()) {
-      const errorMessage = result.error.type === "WORKTREE_CREATE_FAILED"
-        ? result.error.error
-        : result.error.type;
-      throw new Error(errorMessage);
+    const temp = await Deno.makeTempDir({
+      dir: this.config.worktreesDir,
+      prefix: ".copy-",
+    });
+    try {
+      const result = await createWorktreeCopy(repositoryPath, workerName, temp);
+      if (result.isErr()) throw new Error(result.error.type);
+      await Deno.rename(temp, worktreePath);
+      return worktreePath;
+    } catch (error) {
+      await Deno.remove(temp, { recursive: true }).catch(() => {});
+      throw error;
     }
-    return worktreePath;
   }
 
   async removeWorktree(threadId: string): Promise<void> {
@@ -251,16 +289,16 @@ export class WorkspaceManager {
   }
 
   async saveThreadInfo(threadInfo: ThreadInfo): Promise<void> {
-    await Deno.writeTextFile(
-      join(this.config.threadsDir, `${threadInfo.threadId}.json`),
-      JSON.stringify(threadInfo, null, 2),
+    await writeJson(
+      join(this.config.threadsDir, safeId(threadInfo.threadId) + ".json"),
+      threadInfo,
     );
   }
 
   async loadThreadInfo(threadId: string): Promise<ThreadInfo | null> {
     try {
       const raw = await Deno.readTextFile(
-        join(this.config.threadsDir, `${threadId}.json`),
+        join(this.config.threadsDir, `${safeId(threadId)}.json`),
       );
       const parsed = JSON.parse(raw) as ThreadInfo;
       if (parsed.firstUserMessageReceivedAt === undefined) {
@@ -298,24 +336,16 @@ export class WorkspaceManager {
 
   async saveWorkerState(workerState: WorkerState): Promise<void> {
     workerState.lastActiveAt = new Date().toISOString();
-    const path = join(this.config.workersDir, `${workerState.threadId}.json`);
-    const temporary = await Deno.makeTempFile({
-      dir: this.config.workersDir,
-      suffix: ".tmp",
-    });
-    try {
-      await Deno.writeTextFile(temporary, JSON.stringify(workerState, null, 2));
-      await Deno.rename(temporary, path);
-    } catch (error) {
-      await Deno.remove(temporary).catch(() => {});
-      throw error;
-    }
+    await writeJson(
+      join(this.config.workersDir, safeId(workerState.threadId) + ".json"),
+      workerState,
+    );
   }
 
   async loadWorkerState(threadId: string): Promise<WorkerState | null> {
     try {
       const raw = await Deno.readTextFile(
-        join(this.config.workersDir, `${threadId}.json`),
+        join(this.config.workersDir, `${safeId(threadId)}.json`),
       );
       const parsed = JSON.parse(raw) as WorkerState;
       if (!parsed.status) parsed.status = "active";
@@ -355,9 +385,9 @@ export class WorkspaceManager {
 
   async saveAdminState(adminState: AdminState): Promise<void> {
     adminState.lastUpdated = new Date().toISOString();
-    await Deno.writeTextFile(
+    await writeJson(
       join(this.config.adminDir, "active_threads.json"),
-      JSON.stringify(adminState, null, 2),
+      adminState,
     );
   }
 
@@ -398,11 +428,17 @@ export class WorkspaceManager {
     rawJsonlContent: string,
   ): Promise<string> {
     const [org, repo] = repositoryFullName.split("/");
+    this.getRepositoryPath(org, repo);
+    safeId(sessionId);
     const dir = join(this.config.sessionsDir, org, repo);
-    await ensureDir(dir);
+    await ensureDirectory(dirname(dir));
+    await ensureDirectory(dir);
     const ts = new Date().toISOString().replace(/[:.]/g, "-");
     const path = join(dir, `${ts}_${sessionId}.jsonl`);
-    await Deno.writeTextFile(path, rawJsonlContent);
+    await Deno.writeTextFile(path, rawJsonlContent, {
+      mode: 0o600,
+      createNew: true,
+    });
     return path;
   }
 

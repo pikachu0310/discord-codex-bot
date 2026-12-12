@@ -46,8 +46,8 @@ const REQUIRED_COMMANDS: SystemRequirement[] = [
     description: "Codex CLI tool",
   },
   {
-    command: "script",
-    description: "Pseudo-terminal runner used for Codex /status",
+    command: "rsync",
+    description: "Copy repositories to thread worktrees",
   },
 ];
 
@@ -102,7 +102,7 @@ export async function checkSystemRequirements(): Promise<
 async function checkCommand(
   command: string,
 ): Promise<Result<CommandStatus, SystemCheckError>> {
-  const result = await exec(`${command} --version`);
+  const result = await exec(command, ["--version"]);
 
   if (result.isOk()) {
     return ok({
@@ -164,7 +164,7 @@ export function formatSystemCheckResults(
     lines.push(
       "  - Codex CLI: https://help.openai.com/en/articles/11096431-openai-codex-ci-getting-started",
     );
-    lines.push("  - script: util-linux パッケージに含まれています");
+    lines.push("  - rsync: rsync パッケージをインストールしてください");
   }
 
   return lines.join("\n");

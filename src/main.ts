@@ -358,6 +358,15 @@ globalThis.addEventListener("error", (event) => {
 
 const DEFAULT_THREAD_NAME_PATTERN = /^[\w.-]+\/[\w.-]+-\d+$/;
 
+const envResult = getEnv();
+if (envResult.isErr()) {
+  console.error(`❌ ${envResult.error.message}`);
+  Deno.exit(1);
+}
+const env = envResult.value;
+
+// Keep the login token out of Git, Codex and their descendants.
+Deno.env.delete("DISCORD_TOKEN");
 console.log("システム要件をチェックしています...");
 const systemCheckResult = await checkSystemRequirements();
 if (systemCheckResult.isErr()) {
@@ -368,13 +377,6 @@ console.log(formatSystemCheckResults(
   systemCheckResult.value.results,
   systemCheckResult.value.missingRequired,
 ));
-
-const envResult = getEnv();
-if (envResult.isErr()) {
-  console.error(`❌ ${envResult.error.message}`);
-  Deno.exit(1);
-}
-const env = envResult.value;
 
 const workspaceManager = new WorkspaceManager(env.WORK_BASE_DIR);
 await workspaceManager.initialize();
@@ -481,6 +483,19 @@ client.once(Events.ClientReady, (readyClient) => {
 
 client.on(Events.InteractionCreate, (interaction) => {
   void runSafely("InteractionCreate", async () => {
+    if (
+      !interaction.inGuild() ||
+      !env.DISCORD_ALLOWED_USER_IDS.has(interaction.user.id)
+    ) {
+      if (interaction.isAutocomplete()) await interaction.respond([]);
+      else if (interaction.isRepliable()) {
+        await interaction.reply({
+          content: "このBotを利用する権限がありません。",
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+      return;
+    }
     if (interaction.isButton()) {
       await handleQuestionButton(interaction);
       return;
@@ -510,7 +525,7 @@ async function handleAutocomplete(interaction: AutocompleteInteraction) {
   const localRepositories = await workspaceManager.getLocalRepositories();
   const input = focusedOption.value.toLowerCase();
   const filtered = localRepositories.filter((repo) =>
-    repo.toLowerCase().includes(input)
+    repo.length <= 100 && repo.toLowerCase().includes(input)
   );
   const choices = filtered.slice(0, 25).map((repo) => ({
     name: repo,
@@ -620,6 +635,10 @@ async function handleSlashCommand(interaction: ChatInputCommandInteraction) {
     }
     const thread = interaction.channel;
     await interaction.deferReply();
+    if (admin.getWorker(thread.id).isErr()) {
+      await interaction.editReply("Botの作業スレッド内で使ってください。");
+      return;
+    }
     const result = await admin.closeThread(thread.id);
     if (result.isErr()) {
       await interaction.editReply("クローズに失敗しました。");
@@ -789,7 +808,10 @@ async function handleActiveThreads(interaction: ChatInputCommandInteraction) {
   for (const threadId of threadIds) {
     try {
       const channel = await interaction.client.channels.fetch(threadId);
-      if (!channel || !channel.isThread()) {
+      if (
+        !channel || !channel.isThread() ||
+        channel.guildId !== interaction.guildId
+      ) {
         failedThreads.push(`${threadId}: スレッドを取得できませんでした`);
         continue;
       }
@@ -800,7 +822,11 @@ async function handleActiveThreads(interaction: ChatInputCommandInteraction) {
 
       await sendThreadMessage(channel, {
         content: `${mention} active thread check`,
-        allowedMentions: { users: [interaction.user.id] },
+        allowedMentions: {
+          parse: [],
+          users: [interaction.user.id],
+          repliedUser: false,
+        },
         flags: MessageFlags.SuppressNotifications,
       });
       sentThreads.push(channel.name);
@@ -851,7 +877,7 @@ async function handleStart(interaction: ChatInputCommandInteraction) {
   }
 
   const thread = await interaction.channel.threads.create({
-    name: `${repository.fullName}-${Date.now()}`,
+    name: `${repository.fullName.slice(0, 86)}-${Date.now()}`,
     autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek,
     reason: `${repository.fullName}の作業スレッド`,
   });
@@ -867,6 +893,7 @@ async function handleStart(interaction: ChatInputCommandInteraction) {
     ensured.value.path,
   );
   if (setRepoResult.isErr()) {
+    await admin.closeThread(thread.id);
     await interaction.editReply("リポジトリ設定に失敗しました。");
     return;
   }
@@ -888,15 +915,19 @@ client.on(Events.ThreadUpdate, (oldThread, newThread) => {
   void runSafely("ThreadUpdate", async () => {
     if (!oldThread.archived && newThread.archived) {
       const threadInfo = await workspaceManager.loadThreadInfo(newThread.id);
-      if (threadInfo?.status === "archived") return;
+      if (!threadInfo || threadInfo.status === "archived") return;
       await admin.terminateThread(newThread.id);
+      await refreshQuestionButtons(newThread.id);
     }
   });
 });
 
 client.on(Events.MessageCreate, (message) => {
   void runSafely("MessageCreate", async () => {
-    if (message.author.bot) return;
+    if (
+      !message.inGuild() || message.author.bot || message.webhookId ||
+      !env.DISCORD_ALLOWED_USER_IDS.has(message.author.id)
+    ) return;
     if (!message.channel.isThread()) return;
     if (message.content.startsWith("!")) return;
 
@@ -982,7 +1013,7 @@ client.on(Events.MessageCreate, (message) => {
       } catch (error) {
         await sendThreadMessage(
           thread,
-          `添付ファイルの保存に失敗しました: ${(error as Error).message}`,
+          "添付ファイルの保存に失敗しました。",
         );
         return;
       }

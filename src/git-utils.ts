@@ -26,7 +26,7 @@ export function parseRepository(
   repoSpec: string,
 ): Result<GitRepository, GitUtilsError> {
   const match = repoSpec.match(/^([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_.-]+)$/);
-  if (!match) {
+  if (!match || match[2] === "." || match[2] === "..") {
     return err({
       type: "INVALID_REPOSITORY_NAME",
       message: "リポジトリ名は <org>/<repo> 形式で指定してください",
@@ -51,25 +51,29 @@ export async function ensureRepository(
     repository.repo,
   );
 
-  const exists = await directoryExists(fullPath);
-  if (exists) {
-    const updateResult = await updateRepository(fullPath);
-    if (updateResult.isErr()) {
-      return err(updateResult.error);
+  try {
+    const orgDir = join(workspaceManager.getRepositoriesDir(), repository.org);
+    await Deno.mkdir(orgDir, { recursive: true });
+    if (!(await directoryExists(orgDir))) {
+      throw new Error("Invalid owner directory");
     }
-    return ok({ path: fullPath, wasUpdated: true });
+    if (await directoryExists(fullPath)) {
+      if (!(await directoryExists(join(fullPath, ".git")))) {
+        return err({ type: "UPDATE_FAILED", error: "Missing Git directory" });
+      }
+      const updateResult = await updateRepository(fullPath);
+      if (updateResult.isErr()) return err(updateResult.error);
+      return ok({ path: fullPath, wasUpdated: true });
+    }
+  } catch {
+    return err({ type: "CLONE_FAILED", error: "Invalid repository directory" });
   }
-
-  await Deno.mkdir(
-    join(workspaceManager.getRepositoriesDir(), repository.org),
-    {
-      recursive: true,
-    },
-  );
-
-  const cloneResult = await exec(
-    `git clone https://github.com/${repository.fullName}.git "${fullPath}"`,
-  );
+  const cloneResult = await exec("git", [
+    "clone",
+    "--",
+    "https://github.com/" + repository.fullName + ".git",
+    fullPath,
+  ]);
   if (cloneResult.isErr()) {
     return err({
       type: "CLONE_FAILED",
@@ -83,40 +87,24 @@ export async function ensureRepository(
 async function updateRepository(
   repoPath: string,
 ): Promise<Result<void, GitUtilsError>> {
-  const fetch = await exec(`cd "${repoPath}" && git fetch --all --prune`);
+  const git = (...args: string[]) => exec("git", args, repoPath);
+  const fetch = await git("fetch", "origin", "--prune");
   if (fetch.isErr()) {
-    return err({
-      type: "UPDATE_FAILED",
-      error: fetch.error.error || fetch.error.message,
-    });
+    return err({ type: "UPDATE_FAILED", error: fetch.error.message });
   }
-
-  const defaultBranchResult = await exec(
-    `cd "${repoPath}" && git symbolic-ref refs/remotes/origin/HEAD | sed 's@^refs/remotes/origin/@@'`,
-  );
-  const defaultBranch = defaultBranchResult.isOk() &&
-      defaultBranchResult.value.output.trim()
-    ? defaultBranchResult.value.output.trim()
-    : "main";
-
-  const checkout = await exec(
-    `cd "${repoPath}" && git checkout ${defaultBranch}`,
-  );
+  const head = await git("symbolic-ref", "refs/remotes/origin/HEAD");
+  const prefix = "refs/remotes/origin/";
+  const ref = head.isOk() ? head.value.output.trim() : prefix + "main";
+  const branch = ref.slice(prefix.length);
+  if (
+    !ref.startsWith(prefix) || branch.startsWith("-") ||
+    (await git("check-ref-format", "--branch", branch)).isErr()
+  ) {
+    return err({ type: "UPDATE_FAILED", error: "Invalid origin HEAD" });
+  }
+  const checkout = await git("checkout", "-B", branch, ref, "--");
   if (checkout.isErr()) {
-    return err({
-      type: "UPDATE_FAILED",
-      error: checkout.error.error || checkout.error.message,
-    });
-  }
-
-  const reset = await exec(
-    `cd "${repoPath}" && git reset --hard origin/${defaultBranch}`,
-  );
-  if (reset.isErr()) {
-    return err({
-      type: "UPDATE_FAILED",
-      error: reset.error.error || reset.error.message,
-    });
+    return err({ type: "UPDATE_FAILED", error: checkout.error.message });
   }
   return ok(undefined);
 }
@@ -218,55 +206,39 @@ export async function createWorktreeCopy(
   worktreePath: string,
 ): Promise<Result<void, GitUtilsError>> {
   await Deno.mkdir(worktreePath, { recursive: true });
-  const rsync = await exec(`rsync -a "${repositoryPath}/" "${worktreePath}/"`);
-  if (rsync.isErr()) {
+  const copy = await exec("rsync", [
+    "-a",
+    "--",
+    repositoryPath + "/",
+    worktreePath + "/",
+  ]);
+  if (copy.isErr()) {
+    return err({ type: "WORKTREE_CREATE_FAILED", error: copy.error.message });
+  }
+  if (!(await directoryExists(join(worktreePath, ".git")))) {
     return err({
       type: "WORKTREE_CREATE_FAILED",
-      error: rsync.error.error || rsync.error.message,
+      error: "Missing Git directory",
     });
   }
-
-  const branchName = generateBranchName(workerName);
-  const createBranch = await exec(
-    `cd "${worktreePath}" && git checkout -b ${branchName}`,
-  );
-
-  if (createBranch.isErr()) {
-    // テストや.gitが無いケース向けに最小初期化
-    const init = await exec(`cd "${worktreePath}" && git init`);
-    if (init.isErr()) {
-      return err({
-        type: "WORKTREE_CREATE_FAILED",
-        error: init.error.error || init.error.message,
-      });
-    }
-    await exec(`cd "${worktreePath}" && git config user.name "Discord Bot"`);
-    await exec(
-      `cd "${worktreePath}" && git config user.email "bot@example.com"`,
-    );
-    await exec(`cd "${worktreePath}" && git add .`);
-    await exec(
-      `cd "${worktreePath}" && git commit -m "Initial worktree copy for ${workerName}" || true`,
-    );
-    const rename = await exec(
-      `cd "${worktreePath}" && git branch -m ${branchName}`,
-    );
-    if (rename.isErr()) {
-      return err({
-        type: "WORKTREE_CREATE_FAILED",
-        error: rename.error.error || rename.error.message,
-      });
-    }
+  const branch = await exec("git", [
+    "checkout",
+    "-b",
+    generateBranchName(workerName),
+  ], worktreePath);
+  if (branch.isErr()) {
+    return err({ type: "WORKTREE_CREATE_FAILED", error: branch.error.message });
   }
-
   return ok(undefined);
 }
 
 async function directoryExists(path: string): Promise<boolean> {
   try {
-    const stat = await Deno.stat(path);
-    return stat.isDirectory;
-  } catch {
-    return false;
+    const stat = await Deno.lstat(path);
+    if (!stat.isDirectory) throw new Error("Expected a directory");
+    return true;
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return false;
+    throw error;
   }
 }

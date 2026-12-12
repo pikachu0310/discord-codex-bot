@@ -1,5 +1,6 @@
 import { assertEquals } from "std/assert/mod.ts";
 import {
+  createWorktreeCopy,
   generateBranchName,
   parseRepository,
   renameInitialBranch,
@@ -56,5 +57,42 @@ Deno.test("renameInitialBranch: 初期workerブランチだけを変更する", 
     assertEquals(skipped._unsafeUnwrap(), null);
   } finally {
     await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("parseRepository: 作業先を親ディレクトリにできない", () => {
+  for (const repo of ["org/.", "org/..", "../repo", "org/../../repo"]) {
+    assertEquals(parseRepository(repo).isErr(), true);
+  }
+  assertEquals(parseRepository("org/.github").isOk(), true);
+});
+Deno.test("作業コピーは空白や記号を含むパスをそのまま使い、Gitのない場所を初期化しない", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const repo = root + '/repo "one"';
+    await Deno.mkdir(repo);
+    assertEquals(
+      (await createWorktreeCopy(repo, "test", root + "/missing")).isErr(),
+      true,
+    );
+    const git = (args: string[]) =>
+      new Deno.Command("git", { args, cwd: repo }).output();
+    await git(["init"]);
+    await git([
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "initial",
+    ]);
+    assertEquals(
+      (await createWorktreeCopy(repo, "test", root + "/copy $test")).isOk(),
+      true,
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
   }
 });

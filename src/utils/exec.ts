@@ -23,12 +23,16 @@ export interface ExecError {
  */
 export async function exec(
   command: string,
+  args: string[],
+  cwd?: string,
 ): Promise<Result<ExecSuccess, ExecError>> {
   const decoder = new TextDecoder();
 
   try {
-    const process = new Deno.Command("sh", {
-      args: ["-c", command],
+    const process = new Deno.Command(command, {
+      args,
+      cwd,
+      stdin: "null",
       stdout: "piped",
       stderr: "piped",
     });

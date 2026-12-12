@@ -56,7 +56,7 @@ Bot を起動・運用するホストには次のコマンドが必要です。
 | `codex`  | 必須 | Discord から受け取った依頼を実行する Codex CLI です。                                                        |
 | `gh`     | 任意 | Bot 本体の起動には不要です。リポジトリ管理やこのプロジェクトの PR 作成など、開発・運用補助で使うと便利です。 |
 
-起動時のシステムチェックでは `git` と `codex` を検査します。`deno` は
+起動時に `git`、`codex`、作業コピー用の `rsync` を検査します。`deno` は
 `deno task start` 自体の実行に必要です。
 
 インストール例:
@@ -107,10 +107,12 @@ $EDITOR .env
 deno task start
 ```
 
-`.env` には最低限 `DISCORD_TOKEN` と `WORK_BASE_DIR` を設定します。
+`.env` には最低限 `DISCORD_TOKEN`、`DISCORD_ALLOWED_USER_IDS`、`WORK_BASE_DIR`
+を設定します。
 
 ```dotenv
 DISCORD_TOKEN=your_discord_bot_token_here
+DISCORD_ALLOWED_USER_IDS=123456789012345678
 WORK_BASE_DIR=/absolute/path/to/codex-bot-work
 CODEX_STATUS_TIME_ZONE=Asia/Tokyo
 CODEX_THREAD_NAMING_INSTRUCTIONS="threadNameは日本語、branchSlugは英語で作成してください"
@@ -122,13 +124,14 @@ CODEX_THREAD_NAMING_INSTRUCTIONS="threadNameは日本語、branchSlugは英語�
 
 ## 環境変数
 
-| 変数                               | 必須 | 説明                                                                      |
-| ---------------------------------- | ---- | ------------------------------------------------------------------------- |
-| `DISCORD_TOKEN`                    | 必須 | Discord Bot Token。                                                       |
-| `WORK_BASE_DIR`                    | 必須 | Bot がリポジトリ、作業コピー、スレッド状態、ログを保存するディレクトリ。  |
-| `CODEX_APPEND_SYSTEM_PROMPT`       | 任意 | Codex CLI に渡す追加システムプロンプト。Bot 全体で共通適用されます。      |
-| `CODEX_STATUS_TIME_ZONE`           | 任意 | Codex limit reset 時刻の表示タイムゾーン。例: `Asia/Tokyo`。              |
-| `CODEX_THREAD_NAMING_INSTRUCTIONS` | 任意 | スレッド名と `/` 以降のブランチ名について、言語や表現を指定する追加指示。 |
+| 変数                               | 必須 | 説明                                                                                              |
+| ---------------------------------- | ---- | ------------------------------------------------------------------------------------------------- |
+| `DISCORD_TOKEN`                    | 必須 | Discord Bot Token。                                                                               |
+| `DISCORD_ALLOWED_USER_IDS`         | 必須 | 実行を許可する Discord ユーザー ID をカンマ区切りで指定します。未設定・不正な場合は起動しません。 |
+| `WORK_BASE_DIR`                    | 必須 | Bot がリポジトリ、作業コピー、スレッド状態、ログを保存するディレクトリ。                          |
+| `CODEX_APPEND_SYSTEM_PROMPT`       | 任意 | Codex CLI に渡す追加システムプロンプト。Bot 全体で共通適用されます。                              |
+| `CODEX_STATUS_TIME_ZONE`           | 任意 | Codex limit reset 時刻の表示タイムゾーン。例: `Asia/Tokyo`。                                      |
+| `CODEX_THREAD_NAMING_INSTRUCTIONS` | 任意 | スレッド名と `/` 以降のブランチ名について、言語や表現を指定する追加指示。                         |
 
 ## 詳しい使い方
 
@@ -245,8 +248,11 @@ Discordへ送るのは、Codexの進捗メッセージ・質問・最終回答�
 がモデル一覧に出ず、実行時に `model_not_found` が返ります。 この場合は Bot
 が起動する環境の Codex CLI を更新してください。
 
-この Bot は Codex を自動実行するため、Bot
-専用の実行ユーザーと作業ディレクトリを用意することを推奨します。
+許可した人はサーバー上で Bot の OS ユーザーと同じ権限でコマンドを実行できます。
+専用の隔離環境を用意して、信頼できる利用者とリポジトリに限定してください。
+応答はスレッドを閲覧できる人全員に見えます。Bot
+のトークンは子プロセスの環境変数から外しますが、
+同じユーザーが読める認証ファイルや他の環境変数は隔離されません。
 
 ### 残ったヘッドレスブラウザの片付け
 
@@ -306,7 +312,9 @@ deno task setup-hooks
 
 ### `WORK_BASE_DIR is not set`
 
-`.env` に `WORK_BASE_DIR=/absolute/path/to/workdir`
+`.env` に
+`DISCORD_ALLOWED_USER_IDS=123456789012345678
+WORK_BASE_DIR=/absolute/path/to/workdir`
 を設定してください。相対パスや `~` より絶対パスを推奨します。
 
 ### `git` または `codex` が見つからない
