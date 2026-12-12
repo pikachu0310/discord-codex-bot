@@ -137,7 +137,9 @@ export function selectBrowserReapTargets(
   const byPid = new Map(processes.map((entry) => [entry.pid, entry]));
   const isOrphan = (entry: ProcessEntry) => {
     const parent = byPid.get(entry.ppid);
-    return entry.ppid === 1 || !parent || INIT.has(executableName(parent));
+    // A partial process table does not prove that a parent exited.
+    return entry.ppid === 1 ||
+      (parent !== undefined && INIT.has(executableName(parent)));
   };
   const idle = (entry: ProcessEntry) => {
     const threadId = threadIdForCwd(entry.cwd, options.worktreesDir);
@@ -287,7 +289,14 @@ export class OrphanBrowserReaper {
 
       await this.sleep(this.graceMs);
       processes = await this.snapshot();
-      const alive = new Map(processes.map((entry) => [entry.pid, entry]));
+      const stillOrphaned = selectBrowserReapTargets(processes, {
+        worktreesDir: this.options.worktreesDir,
+        isThreadRunning: this.options.isThreadRunning,
+        minAgeSec: this.minAgeSec,
+      });
+      const alive = new Map(
+        stillOrphaned.map(({ process }) => [process.pid, process]),
+      );
       for (const target of targets) {
         const now = alive.get(target.process.pid);
         if (

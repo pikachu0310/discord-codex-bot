@@ -192,7 +192,7 @@ Deno.test("OrphanBrowserReaper: SIGTERMで残ったものだけをSIGKILLし、�
     [-300, "SIGKILL"],
   ]);
   assertEquals(removed, []);
-  // 6 SIGTERM, 1 SIGKILL, 3 removals (400's profile was already gone).
+  // 6 SIGTERM, 1 SIGKILL.
   assertEquals(logs.length, 7);
 });
 
@@ -303,6 +303,28 @@ Deno.test("停止猶予中にスレッドが再開した場合は強制終了し
     kill: (_id, signal) => signals.push(signal),
     sleep: async () => {
       running = true;
+    },
+    log: () => {},
+  }).sweep();
+  assertEquals(signals, ["SIGTERM"]);
+});
+
+Deno.test("親を確認できないブラウザを孤児とみなさず、強制終了前にも親を確認する", async () => {
+  const cwd = WORKTREES + "/thread";
+  assertEquals(select([proc(300, 210, headless(300), cwd)]), []);
+  const signals: Deno.Signal[] = [];
+  let first = true;
+  await new OrphanBrowserReaper({
+    worktreesDir: WORKTREES,
+    isThreadRunning: () => false,
+    listProcesses: async () =>
+      first
+        ? [proc(300, 1, headless(300), cwd)]
+        : [proc(210, 1, "node", cwd), proc(300, 210, headless(300), cwd)],
+    readCwd: async () => cwd,
+    kill: (_id, signal) => signals.push(signal),
+    sleep: async () => {
+      first = false;
     },
     log: () => {},
   }).sweep();
