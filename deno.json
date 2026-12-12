@@ -15,7 +15,7 @@
   },
   "imports": {
     "std/": "https://deno.land/std@0.224.0/",
-    "discord.js": "npm:discord.js@^14.16.3",
+    "discord.js": "npm:discord.js@^14.28.1",
     "neverthrow": "npm:neverthrow@8.2.0"
   },
   "compilerOptions": {
