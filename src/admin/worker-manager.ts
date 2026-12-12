@@ -84,8 +84,21 @@ export class WorkerManager {
       const workerState = await this.workspaceManager.loadWorkerState(
         threadInfo.threadId,
       );
-      if (!workerState) {
+      if (!workerState || workerState.status === "archived") {
         return ok(undefined);
+      }
+      if (
+        workerState.threadId !== threadInfo.threadId ||
+        !workerState.repository ||
+        workerState.worktreePath !==
+          this.workspaceManager.getWorktreePath(threadInfo.threadId) ||
+        !(await Deno.lstat(workerState.worktreePath)).isDirectory
+      ) {
+        return err({
+          type: "THREAD_RESTORE_FAILED",
+          threadId: threadInfo.threadId,
+          error: "Invalid worktree state",
+        });
       }
 
       const worker = await Worker.fromState(

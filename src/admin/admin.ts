@@ -48,14 +48,27 @@ export class Admin implements IAdmin {
 
   async restoreActiveThreads(): Promise<Result<void, AdminError>> {
     for (const threadId of [...this.state.activeThreadIds]) {
-      const threadInfo = await this.workspaceManager.loadThreadInfo(threadId);
+      let threadInfo;
+      try {
+        threadInfo = await this.workspaceManager.loadThreadInfo(threadId);
+        if (threadInfo && threadInfo.threadId !== threadId) throw new Error();
+      } catch {
+        console.error("[Admin] invalid thread state", threadId);
+        continue;
+      }
       if (!threadInfo || threadInfo.status === "archived") {
         await this.removeActiveThread(threadId);
         continue;
       }
       const restored = await this.workerManager.restoreThread(threadInfo);
       if (restored.isErr()) {
-        console.error("[Admin] thread restore failed", restored.error.type);
+        console.error(
+          "[Admin] thread restore failed",
+          threadId,
+          restored.error.type,
+        );
+      } else if (!this.workerManager.getWorker(threadId)) {
+        await this.removeActiveThread(threadId);
       }
     }
     return ok(undefined);
@@ -184,17 +197,17 @@ export class Admin implements IAdmin {
     const worker = this.workerManager.removeWorker(threadId);
     if (worker?.shutdown) await worker.shutdown();
     else await worker?.stopExecution();
-    await this.workspaceManager.removeWorktree(threadId);
-
+    // Persist closure before deletion so a restart cannot revive a deleted copy.
+    await this.workspaceManager.updateThread(threadId, (info) => {
+      info.status = "archived";
+    });
     const workerState = await this.workspaceManager.loadWorkerState(threadId);
     if (workerState) {
       workerState.status = "archived";
       await this.workspaceManager.saveWorkerState(workerState);
     }
-    await this.workspaceManager.updateThread(threadId, (info) => {
-      info.status = "archived";
-    });
     await this.removeActiveThread(threadId);
+    await this.workspaceManager.removeWorktree(threadId);
 
     if (this.onThreadClose) {
       await this.onThreadClose(threadId).catch(() => {});

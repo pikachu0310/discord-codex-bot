@@ -1,3 +1,4 @@
+import { canUseBot } from "./utils/discord-access.ts";
 import { SerialQueue } from "./utils/serial.ts";
 import { isModelPreset, MODEL_PRESETS } from "./model-presets.ts";
 import {
@@ -261,6 +262,10 @@ async function handleQuestionButton(interaction: ButtonInteraction) {
       undefined,
       answer,
     ).finally(() => void browserReaper.sweep());
+    if (admin.getWorker(thread.id).isErr()) {
+      await interaction.editReply("スレッドは終了しました。");
+      return;
+    }
     if (result.isErr()) {
       await interaction.editReply(
         "この回答は送信できませんでした。先に別の回答が受け付けられたか、質問が終了した可能性があります。スレッドの最新の質問を確認してください。",
@@ -371,6 +376,8 @@ const browserReaper = new OrphanBrowserReaper({
   isThreadRunning: (threadId) => admin.isThreadRunning(threadId),
   profileRoot: botOwnedTempDir(),
 });
+// Finish restoring before accepting any Discord events.
+await admin.restoreActiveThreads();
 browserReaper.start();
 const codexStatusProvider = new CodexStatusProvider({
   timeZone: env.CODEX_STATUS_TIME_ZONE,
@@ -444,11 +451,6 @@ client.once(Events.ClientReady, (readyClient) => {
   void runSafely("ClientReady", async () => {
     console.log(`ログイン完了: ${readyClient.user.tag}`);
 
-    const restoreResult = await admin.restoreActiveThreads();
-    if (restoreResult.isErr()) {
-      console.error("スレッド復旧中にエラー:", restoreResult.error.type);
-    }
-
     const rest = new REST({ version: "10" }).setToken(env.DISCORD_TOKEN);
     await rest.put(Routes.applicationCommands(readyClient.user.id), {
       body: commands,
@@ -459,10 +461,7 @@ client.once(Events.ClientReady, (readyClient) => {
 
 client.on(Events.InteractionCreate, (interaction) => {
   void runSafely("InteractionCreate", async () => {
-    if (
-      !interaction.inGuild() ||
-      !env.DISCORD_ALLOWED_USER_IDS.has(interaction.user.id)
-    ) {
+    if (!canUseBot(env.DISCORD_ALLOWED_USER_IDS, interaction)) {
       if (interaction.isAutocomplete()) await interaction.respond([]);
       else if (interaction.isRepliable()) {
         await interaction.reply({
@@ -744,13 +743,11 @@ async function handleActiveThreads(interaction: ChatInputCommandInteraction) {
   for (const threadId of threadIds) {
     try {
       const channel = await interaction.client.channels.fetch(threadId);
-      if (
-        !channel || !channel.isThread() ||
-        channel.guildId !== interaction.guildId
-      ) {
-        failedThreads.push(`${threadId}: スレッドを取得できませんでした`);
+      if (!channel || !channel.isThread()) {
+        failedThreads.push("スレッドを取得できませんでした");
         continue;
       }
+      if (channel.guildId !== interaction.guildId) continue;
       if (channel.archived) {
         failedThreads.push(`${channel.name}: アーカイブ済みです`);
         continue;
@@ -767,12 +764,12 @@ async function handleActiveThreads(interaction: ChatInputCommandInteraction) {
       });
       sentThreads.push(channel.name);
     } catch (error) {
-      failedThreads.push(`${threadId}: 送信に失敗しました`);
+      failedThreads.push("スレッドへの送信に失敗しました");
     }
   }
 
   const lines = [
-    `アクティブな作業スレッド: ${threadIds.length} 件`,
+    `アクティブな作業スレッド: ${sentThreads.length + failedThreads.length} 件`,
     `silent mention 送信済み: ${sentThreads.length} 件`,
   ];
   if (failedThreads.length > 0) {
@@ -854,32 +851,20 @@ async function handleStart(interaction: ChatInputCommandInteraction) {
   });
 }
 
-client.on(Events.ThreadUpdate, (oldThread, newThread) => {
-  void runSafely("ThreadUpdate", async () => {
-    if (!oldThread.archived && newThread.archived) {
-      const threadInfo = await workspaceManager.loadThreadInfo(newThread.id);
-      if (!threadInfo || threadInfo.status === "archived") return;
-      await threadLifecycle.run(
-        newThread.id,
-        () => admin.terminateThread(newThread.id),
-      );
-      await refreshQuestionButtons(newThread.id);
-    }
-  });
-});
-
+// Discord archive events do not identify the actor and can be automatic.
+// Only an authorized /close may stop the worker and remove its worktree.
 client.on(Events.MessageCreate, (message) => {
   void runSafely("MessageCreate", async () => {
-    if (
-      !message.inGuild() || message.author.bot || message.webhookId ||
-      !env.DISCORD_ALLOWED_USER_IDS.has(message.author.id)
-    ) return;
+    if (!canUseBot(env.DISCORD_ALLOWED_USER_IDS, message)) return;
     if (!message.channel.isThread()) return;
     if (message.content.startsWith("!")) return;
 
     const thread = message.channel as ThreadChannel;
     const threadId = thread.id;
-    const workerResult = admin.getWorker(threadId);
+    const workerResult = await threadLifecycle.run(
+      threadId,
+      async () => admin.getWorker(threadId),
+    );
     if (workerResult.isErr()) {
       const threadInfo = await workspaceManager.loadThreadInfo(threadId);
       if (threadInfo) {
@@ -889,13 +874,6 @@ client.on(Events.MessageCreate, (message) => {
         );
       }
       return;
-    }
-
-    let isFirstUserMessage = false;
-    try {
-      isFirstUserMessage = await workspaceManager.claimFirstMessage(threadId);
-    } catch (error) {
-      console.error("[ThreadRename] first-message tracking failed");
     }
 
     let lastProgressMessageUrl: string | null = null;
@@ -960,8 +938,18 @@ client.on(Events.MessageCreate, (message) => {
       | undefined;
     let typingTimer: ReturnType<typeof setInterval> | undefined;
     let started = false;
-    const startTurn = () => {
+    let isFirstUserMessage = false;
+    const startTurn = async () => {
       started = true;
+      if (message.content.trim()) {
+        try {
+          isFirstUserMessage = await workspaceManager.claimFirstMessage(
+            threadId,
+          );
+        } catch (error) {
+          console.error("[ThreadRename] first-message tracking failed");
+        }
+      }
       startStatusPromise = getAndApplyCodexStatus(Deno.cwd());
       const typing = () => {
         if (!workerResult.value.getPendingQuestion?.()) {
@@ -976,7 +964,7 @@ client.on(Events.MessageCreate, (message) => {
       message.content,
       savedAttachments,
       async (content, questions) => {
-        if (!started) startTurn();
+        if (!started) await startTurn();
         await onProgress(content, questions);
       },
       onReaction,
@@ -986,18 +974,9 @@ client.on(Events.MessageCreate, (message) => {
       await refreshQuestionButtons(threadId);
     });
 
+    if (admin.getWorker(threadId).isErr()) return;
     if (result.isErr()) {
       await onReaction("❌");
-      if (result.error.type === "WORKER_NOT_FOUND") {
-        const threadInfo = await workspaceManager.loadThreadInfo(threadId);
-        if (threadInfo) {
-          await sendThreadMessage(
-            thread,
-            "このスレッドはアクティブではありません。/start で新規に開始してください。",
-          );
-        }
-        return;
-      }
       if (result.error.type === "RATE_LIMIT") {
         await sendThreadMessage(thread, admin.createRateLimitMessage());
         return;
@@ -1026,8 +1005,11 @@ client.on(Events.MessageCreate, (message) => {
       ? null
       : await getAndApplyCodexStatus(Deno.cwd());
     const endStatus = endStatusResult?.isOk() ? endStatusResult.value : null;
+    if (admin.getWorker(threadId).isErr()) return;
     if (started) {
-      await onReaction(pending ? "❓" : "✅");
+      await onReaction(
+        replyContent.startsWith("⛔") ? "⛔" : pending ? "❓" : "✅",
+      );
     }
     const finalReply = replyContent.trim() === MESSAGES.NO_FINAL_RESPONSE &&
         pending
