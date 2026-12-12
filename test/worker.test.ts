@@ -538,3 +538,17 @@ Deno.test("モデル選択: 既存スレッドを復元し、同時保存と再�
     await Deno.remove(root, { recursive: true });
   }
 });
+
+Deno.test("Worker: 閉鎖中の追加入力で終了済みの作業を再開しない", async () => {
+  await withControlledWorker(async (worker, executor) => {
+    const gate = deferred<void>();
+    const run = worker.processMessage("開始", [], () => gate.promise);
+    const second = worker.processMessage("追加");
+    const close = worker.shutdown();
+    gate.resolve();
+    await Promise.all([run, second, close]);
+    assertEquals(executor.executions, []);
+    assertEquals(executor.inputs, []);
+    assertEquals((await worker.processMessage("再開")).isErr(), true);
+  });
+});

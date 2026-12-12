@@ -1,3 +1,4 @@
+import { SerialQueue } from "./utils/serial.ts";
 import { isModelPreset, MODEL_PRESETS } from "./model-presets.ts";
 import {
   ActivityType,
@@ -164,14 +165,16 @@ async function refreshQuestionButtons(threadId: string) {
         []
       : [],
   );
-  for (const [id, entry] of messages) {
+  for (const [id, entry] of [...messages]) {
     if (pending.has(id)) continue;
+    messages.delete(id);
     await entry.message.edit({
       components: buildQuestionButtons(entry.question, true),
     }).catch((_error) => console.error("[QuestionButtons] disable failed"));
-    messages.delete(id);
   }
-  if (!messages.size) questionMessages.delete(threadId);
+  if (!messages.size && questionMessages.get(threadId) === messages) {
+    questionMessages.delete(threadId);
+  }
 }
 
 async function postProgress(
@@ -241,7 +244,8 @@ async function handleQuestionButton(interaction: ButtonInteraction) {
     return;
   }
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  const wasRunning = worker?.isOk() && worker.value.isRunning?.();
+  let started = false;
+  let questionSent = false;
   try {
     // The executor checks the question ID again inside its serialized input
     // queue so a click racing another click or a text reply cannot answer twice.
@@ -249,10 +253,11 @@ async function handleQuestionButton(interaction: ButtonInteraction) {
       thread.id,
       label,
       [],
-      (content, questions) =>
-        postProgress(thread, content, interaction.user.id, questions).then(
-          () => {},
-        ),
+      async (content, questions) => {
+        started = true;
+        await postProgress(thread, content, interaction.user.id, questions);
+        if (questions?.length) questionSent = true;
+      },
       undefined,
       answer,
     ).finally(() => void browserReaper.sweep());
@@ -262,11 +267,13 @@ async function handleQuestionButton(interaction: ButtonInteraction) {
       );
       return;
     }
-    await sendThreadMessage(thread, {
-      content: `✅ 回答「${label}」を受け付けました。`,
-      flags: MessageFlags.SuppressNotifications,
-    });
-    if (!wasRunning) {
+    for (
+      const chunk of buildDiscordMessages(
+        `✅ 回答「${label}」を受け付けました。`,
+        interaction.user.id,
+      )
+    ) await sendThreadMessage(thread, chunk);
+    if (started) {
       const content = typeof result.value === "string"
         ? result.value
         : result.value.content;
@@ -275,7 +282,7 @@ async function handleQuestionButton(interaction: ButtonInteraction) {
           content,
           interaction.user.id,
           worker?.isOk() && worker.value.getPendingQuestion?.()
-            ? "question"
+            ? questionSent ? undefined : "question"
             : content.startsWith("⛔")
             ? undefined
             : "complete",
@@ -608,7 +615,10 @@ async function handleSlashCommand(interaction: ChatInputCommandInteraction) {
       await interaction.editReply("Botの作業スレッド内で使ってください。");
       return;
     }
-    const result = await admin.closeThread(thread.id);
+    const result = await threadLifecycle.run(
+      thread.id,
+      () => admin.closeThread(thread.id),
+    );
     if (result.isErr()) {
       await interaction.editReply("クローズに失敗しました。");
       return;
@@ -776,6 +786,8 @@ async function handleActiveThreads(interaction: ChatInputCommandInteraction) {
   await interaction.editReply(lines.join("\n"));
 }
 
+const repositoryStarts = new SerialQueue();
+const threadLifecycle = new SerialQueue();
 async function handleStart(interaction: ChatInputCommandInteraction) {
   if (!interaction.channel || !("threads" in interaction.channel)) {
     await interaction.reply("このチャンネルではスレッドを作成できません。");
@@ -794,47 +806,52 @@ async function handleStart(interaction: ChatInputCommandInteraction) {
   const repository = parsed.value;
 
   await interaction.deferReply();
-  const ensured = await ensureRepository(repository, workspaceManager);
-  if (ensured.isErr()) {
-    await interaction.editReply(
-      `リポジトリ準備に失敗しました: ${ensured.error.type}`,
-    );
-    return;
-  }
+  const channel = interaction.channel;
+  await repositoryStarts.run(repository.fullName, async () => {
+    const ensured = await ensureRepository(repository, workspaceManager);
+    if (ensured.isErr()) {
+      await interaction.editReply(
+        `リポジトリ準備に失敗しました: ${ensured.error.type}`,
+      );
+      return;
+    }
 
-  const thread = await interaction.channel.threads.create({
-    name: `${repository.fullName.slice(0, 86)}-${Date.now()}`,
-    autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek,
-    reason: `${repository.fullName}の作業スレッド`,
+    const thread = await channel.threads.create({
+      name: `${repository.fullName.slice(0, 86)}-${Date.now()}`,
+      autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek,
+      reason: `${repository.fullName}の作業スレッド`,
+    });
+
+    await threadLifecycle.run(thread.id, async () => {
+      const workerResult = await admin.createWorker(thread.id);
+      if (workerResult.isErr()) {
+        await interaction.editReply("Workerの初期化に失敗しました。");
+        return;
+      }
+
+      const setRepoResult = await workerResult.value.setRepository(
+        repository,
+        ensured.value.path,
+      );
+      if (setRepoResult.isErr()) {
+        await admin.closeThread(thread.id);
+        await interaction.editReply("リポジトリ設定に失敗しました。");
+        return;
+      }
+
+      const message = ensured.value.wasUpdated
+        ? `${repository.fullName}を最新化しました。`
+        : `${repository.fullName}を新規取得しました。`;
+
+      await interaction.editReply(`${message}\nスレッド: ${thread.toString()}`);
+      await sendThreadMessage(
+        thread,
+        `${repository.fullName} の作業を始められます。依頼や添付ファイルをこのスレッドに送ってください。\nモデルは ${
+          MODEL_PRESETS[workerResult.value.getModelPreset()].label
+        } です。/model で変更できます。\n作業中の追記・質問への回答もここへ送れます。中断は /stop、計画から始める場合は /plan。人同士の会話は先頭に ! を付けるとBotは反応しません。`,
+      );
+    });
   });
-
-  const workerResult = await admin.createWorker(thread.id);
-  if (workerResult.isErr()) {
-    await interaction.editReply("Workerの初期化に失敗しました。");
-    return;
-  }
-
-  const setRepoResult = await workerResult.value.setRepository(
-    repository,
-    ensured.value.path,
-  );
-  if (setRepoResult.isErr()) {
-    await admin.closeThread(thread.id);
-    await interaction.editReply("リポジトリ設定に失敗しました。");
-    return;
-  }
-
-  const message = ensured.value.wasUpdated
-    ? `${repository.fullName}を最新化しました。`
-    : `${repository.fullName}を新規取得しました。`;
-
-  await interaction.editReply(`${message}\nスレッド: ${thread.toString()}`);
-  await sendThreadMessage(
-    thread,
-    `${repository.fullName} の作業を始められます。依頼や添付ファイルをこのスレッドに送ってください。\nモデルは ${
-      MODEL_PRESETS[workerResult.value.getModelPreset()].label
-    } です。/model で変更できます。\n作業中の追記・質問への回答もここへ送れます。中断は /stop、計画から始める場合は /plan。人同士の会話は先頭に ! を付けるとBotは反応しません。`,
-  );
 }
 
 client.on(Events.ThreadUpdate, (oldThread, newThread) => {
@@ -842,7 +859,10 @@ client.on(Events.ThreadUpdate, (oldThread, newThread) => {
     if (!oldThread.archived && newThread.archived) {
       const threadInfo = await workspaceManager.loadThreadInfo(newThread.id);
       if (!threadInfo || threadInfo.status === "archived") return;
-      await admin.terminateThread(newThread.id);
+      await threadLifecycle.run(
+        newThread.id,
+        () => admin.terminateThread(newThread.id),
+      );
       await refreshQuestionButtons(newThread.id);
     }
   });
@@ -873,18 +893,13 @@ client.on(Events.MessageCreate, (message) => {
 
     let isFirstUserMessage = false;
     try {
-      const threadInfo = await workspaceManager.loadThreadInfo(threadId);
-      if (threadInfo && !threadInfo.firstUserMessageReceivedAt) {
-        isFirstUserMessage = true;
-        threadInfo.firstUserMessageReceivedAt = new Date().toISOString();
-        threadInfo.autoRenamedByFirstMessage = false;
-        await workspaceManager.saveThreadInfo(threadInfo);
-      }
+      isFirstUserMessage = await workspaceManager.claimFirstMessage(threadId);
     } catch (error) {
       console.error("[ThreadRename] first-message tracking failed");
     }
 
     let lastProgressMessageUrl: string | null = null;
+    let questionSent = false;
     const onProgress = async (
       content: string,
       questions?: readonly PendingQuestion[],
@@ -902,6 +917,7 @@ client.on(Events.MessageCreate, (message) => {
         message.author.id,
         questions,
       ) ?? lastProgressMessageUrl;
+      if (questions?.length) questionSent = true;
     };
 
     const onReaction = async (emoji: string) => {
@@ -916,12 +932,6 @@ client.on(Events.MessageCreate, (message) => {
       }
       await message.react(emoji).catch(() => {});
     };
-
-    const isRunning = workerResult.value.isRunning?.() ?? false;
-    // Fetch usage in parallel; question answers must reach Codex immediately.
-    const startStatusPromise = isRunning
-      ? Promise.resolve(null)
-      : getAndApplyCodexStatus(Deno.cwd());
 
     const attachmentInputs = getAttachmentDownloadInputs(message);
     let savedAttachments: SavedAttachment[] = [];
@@ -945,19 +955,30 @@ client.on(Events.MessageCreate, (message) => {
       }
     }
 
-    if (!isRunning) void thread.sendTyping().catch(() => {});
-    const typingTimer = !isRunning
-      ? setInterval(() => {
+    let startStatusPromise:
+      | ReturnType<typeof getAndApplyCodexStatus>
+      | undefined;
+    let typingTimer: number | undefined;
+    let started = false;
+    const startTurn = () => {
+      started = true;
+      startStatusPromise = getAndApplyCodexStatus(Deno.cwd());
+      const typing = () => {
         if (!workerResult.value.getPendingQuestion?.()) {
           void thread.sendTyping().catch(() => {});
         }
-      }, 7000)
-      : undefined;
+      };
+      typing();
+      typingTimer = setInterval(typing, 7000);
+    };
     const result = await admin.routeMessage(
       threadId,
       message.content,
       savedAttachments,
-      onProgress,
+      async (content, questions) => {
+        if (!started) startTurn();
+        await onProgress(content, questions);
+      },
       onReaction,
     ).finally(async () => {
       clearInterval(typingTimer);
@@ -994,21 +1015,22 @@ client.on(Events.MessageCreate, (message) => {
       return;
     }
 
+    const pending = workerResult.value.getPendingQuestion?.();
     const startStatusResult = await startStatusPromise;
     const startStatus = startStatusResult?.isOk()
       ? startStatusResult.value
       : null;
     const reply = result.value;
     const replyContent = typeof reply === "string" ? reply : reply.content;
-    const endStatusResult = isRunning
+    const endStatusResult = !started
       ? null
       : await getAndApplyCodexStatus(Deno.cwd());
     const endStatus = endStatusResult?.isOk() ? endStatusResult.value : null;
-    if (!isRunning) {
-      await onReaction(workerResult.value.getPendingQuestion?.() ? "❓" : "✅");
+    if (started) {
+      await onReaction(pending ? "❓" : "✅");
     }
     const finalReply = replyContent.trim() === MESSAGES.NO_FINAL_RESPONSE &&
-        workerResult.value.getPendingQuestion?.()
+        pending
       ? "❓ 質問への回答を待っています。このスレッドに返信してください。"
       : replyContent.trim() === MESSAGES.NO_FINAL_RESPONSE &&
           lastProgressMessageUrl
@@ -1031,9 +1053,9 @@ client.on(Events.MessageCreate, (message) => {
     const chunks = buildDiscordMessages(
       replyWithStatus,
       message.author.id,
-      isRunning || finalReply.startsWith("⛔")
+      !started || finalReply.startsWith("⛔") || (pending && questionSent)
         ? undefined
-        : workerResult.value.getPendingQuestion?.()
+        : pending
         ? "question"
         : "complete",
     );
@@ -1043,11 +1065,17 @@ client.on(Events.MessageCreate, (message) => {
       await sendThreadMessage(thread, chunk);
     }
 
-    if (isFirstUserMessage && message.content.trim()) {
+    if (
+      started && isFirstUserMessage && message.content.trim() &&
+      !finalReply.startsWith("⛔")
+    ) {
       try {
         const threadInfo = await workspaceManager.loadThreadInfo(threadId);
         const workerState = await workspaceManager.loadWorkerState(threadId);
-        if (threadInfo && workerState?.worktreePath) {
+        if (
+          threadInfo?.status === "active" && workerState?.worktreePath &&
+          !workerResult.value.isRunning?.()
+        ) {
           const canAutoRename = DEFAULT_THREAD_NAME_PATTERN.test(thread.name);
           let fallbackName = "";
           const names = await generateConversationNamesWithCodex(
@@ -1077,7 +1105,10 @@ client.on(Events.MessageCreate, (message) => {
             },
           );
 
-          if (names.isOk()) {
+          if (
+            names.isOk() && admin.getWorker(threadId).isOk() &&
+            !workerResult.value.isRunning?.()
+          ) {
             if (
               canAutoRename &&
               (DEFAULT_THREAD_NAME_PATTERN.test(thread.name) ||
@@ -1101,7 +1132,11 @@ client.on(Events.MessageCreate, (message) => {
             }
             threadInfo.autoRenamedByFirstMessage = true;
           }
-          await workspaceManager.saveThreadInfo(threadInfo);
+          if (threadInfo.autoRenamedByFirstMessage) {
+            await workspaceManager.updateThread(threadId, (info) => {
+              info.autoRenamedByFirstMessage = true;
+            });
+          }
         }
       } catch (error) {
         console.error("[ThreadRename] post-response rename failed");

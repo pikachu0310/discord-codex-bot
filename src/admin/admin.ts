@@ -182,7 +182,8 @@ export class Admin implements IAdmin {
 
   async terminateThread(threadId: string): Promise<Result<void, AdminError>> {
     const worker = this.workerManager.removeWorker(threadId);
-    await worker?.stopExecution();
+    if (worker?.shutdown) await worker.shutdown();
+    else await worker?.stopExecution();
     await this.workspaceManager.removeWorktree(threadId);
 
     const workerState = await this.workspaceManager.loadWorkerState(threadId);
@@ -190,11 +191,9 @@ export class Admin implements IAdmin {
       workerState.status = "archived";
       await this.workspaceManager.saveWorkerState(workerState);
     }
-    const threadInfo = await this.workspaceManager.loadThreadInfo(threadId);
-    if (threadInfo) {
-      threadInfo.status = "archived";
-      await this.workspaceManager.saveThreadInfo(threadInfo);
-    }
+    await this.workspaceManager.updateThread(threadId, (info) => {
+      info.status = "archived";
+    });
     await this.removeActiveThread(threadId);
 
     if (this.onThreadClose) {

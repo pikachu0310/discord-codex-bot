@@ -1,3 +1,4 @@
+import { SerialQueue } from "../utils/serial.ts";
 import type { ModelPresetId } from "../model-presets.ts";
 import { ensureDir } from "std/fs/mod.ts";
 import { dirname, join, resolve } from "std/path/mod.ts";
@@ -89,6 +90,30 @@ async function writeJson(path: string, value: unknown) {
 
 export class WorkspaceManager {
   private readonly config: WorkspaceConfig;
+  private readonly writes = new SerialQueue();
+
+  async updateThread(
+    threadId: string,
+    change: (info: ThreadInfo) => void,
+  ): Promise<void> {
+    await this.writes.run("thread:" + threadId, async () => {
+      const info = await this.loadThreadInfo(threadId);
+      if (!info || info.status === "archived") return;
+      change(info);
+      await this.saveThreadInfo(info);
+    });
+  }
+
+  async claimFirstMessage(threadId: string): Promise<boolean> {
+    let claimed = false;
+    await this.updateThread(threadId, (info) => {
+      if (info.firstUserMessageReceivedAt) return;
+      info.firstUserMessageReceivedAt = new Date().toISOString();
+      info.autoRenamedByFirstMessage = false;
+      claimed = true;
+    });
+    return claimed;
+  }
 
   constructor(baseDir: string) {
     const resolvedBaseDir = resolve(baseDir);
@@ -317,10 +342,9 @@ export class WorkspaceManager {
   }
 
   async updateThreadLastActive(threadId: string): Promise<void> {
-    const current = await this.loadThreadInfo(threadId);
-    if (!current) return;
-    current.lastActiveAt = new Date().toISOString();
-    await this.saveThreadInfo(current);
+    await this.updateThread(threadId, (info) => {
+      info.lastActiveAt = new Date().toISOString();
+    });
   }
 
   async getAllThreadInfos(): Promise<ThreadInfo[]> {
@@ -385,30 +409,34 @@ export class WorkspaceManager {
 
   async saveAdminState(adminState: AdminState): Promise<void> {
     adminState.lastUpdated = new Date().toISOString();
-    await writeJson(
-      join(this.config.adminDir, "active_threads.json"),
-      adminState,
+    const snapshot = structuredClone(adminState);
+    await this.writes.run(
+      "admin",
+      () =>
+        writeJson(join(this.config.adminDir, "active_threads.json"), snapshot),
     );
   }
 
   async addActiveThread(threadId: string): Promise<void> {
-    const admin = await this.loadAdminState() ?? {
-      activeThreadIds: [],
-      lastUpdated: new Date().toISOString(),
-    };
-    if (!admin.activeThreadIds.includes(threadId)) {
-      admin.activeThreadIds.push(threadId);
-    }
-    await this.saveAdminState(admin);
+    await this.writes.run("membership", async () => {
+      const admin = await this.loadAdminState() ??
+        { activeThreadIds: [] as string[], lastUpdated: "" };
+      if (!admin.activeThreadIds.includes(threadId)) {
+        admin.activeThreadIds.push(threadId);
+      }
+      await this.saveAdminState(admin);
+    });
   }
 
   async removeActiveThread(threadId: string): Promise<void> {
-    const admin = await this.loadAdminState();
-    if (!admin) return;
-    admin.activeThreadIds = admin.activeThreadIds.filter((id) =>
-      id !== threadId
-    );
-    await this.saveAdminState(admin);
+    await this.writes.run("membership", async () => {
+      const admin = await this.loadAdminState();
+      if (!admin) return;
+      admin.activeThreadIds = admin.activeThreadIds.filter((id) =>
+        id !== threadId
+      );
+      await this.saveAdminState(admin);
+    });
   }
 
   async appendAuditLog(auditEntry: AuditEntry): Promise<void> {

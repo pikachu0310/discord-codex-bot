@@ -54,6 +54,7 @@ export interface IWorker {
     localPath: string,
   ): Promise<import("neverthrow").Result<void, WorkerError>>;
   save(): Promise<import("neverthrow").Result<void, WorkerError>>;
+  shutdown?(): Promise<void>;
   stopExecution(
     onProgress?: (content: string) => Promise<void>,
   ): Promise<boolean>;

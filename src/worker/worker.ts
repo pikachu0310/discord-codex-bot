@@ -43,6 +43,7 @@ export class Worker implements IWorker {
   private codexProcess: Deno.ChildProcess | null = null;
   private abortController: AbortController | null = null;
   private isExecuting = false;
+  private closed = false;
   private stateWrite = Promise.resolve();
   private activeExecution: Promise<Result<string, WorkerError>> | null = null;
   private executionReady: Promise<void> = Promise.resolve();
@@ -67,9 +68,19 @@ export class Worker implements IWorker {
     onReaction?: (emoji: string) => Promise<void>,
     questionAnswer?: QuestionAnswer,
   ): Promise<Result<string, WorkerError>> {
+    if (this.closed) {
+      return err({
+        type: "CODEX_EXECUTION_FAILED",
+        error: "スレッドは終了しています。",
+      });
+    }
     const active = this.activeExecution;
     if (active) {
+      const signal = this.abortController?.signal;
       await this.executionReady;
+      if (this.closed || signal?.aborted) {
+        return ok("⛔ Codex実行を中断しました。");
+      }
       try {
         const answering = !!this.getPendingQuestion();
         const accepted = await this.codexExecutor.sendInput(
@@ -97,6 +108,9 @@ export class Worker implements IWorker {
       }
       // The active turn completed while the input was being prepared.
       await active;
+      if (this.closed || signal?.aborted) {
+        return ok("⛔ Codex実行を中断しました。");
+      }
       return await this.processMessage(
         message,
         attachments,
@@ -401,6 +415,11 @@ export class Worker implements IWorker {
       });
     }
 
+    await this.workspaceManager.updateThread(this.state.threadId, (info) => {
+      info.repositoryFullName = repository.fullName;
+      info.repositoryLocalPath = localPath;
+      info.worktreePath = this.state.worktreePath ?? null;
+    });
     this.state.sessionId = null;
     return await this.save();
   }
@@ -416,6 +435,15 @@ export class Worker implements IWorker {
   }
 
   save(preset?: ModelPresetId): Promise<Result<void, WorkerError>> {
+    if (this.closed) {
+      return Promise.resolve(
+        err({
+          type: "WORKSPACE_ERROR",
+          operation: "saveWorkerState",
+          error: "Worker closed",
+        }),
+      );
+    }
     const result = this.stateWrite.then(() => this.persist(preset));
     this.stateWrite = result.then(() => {});
     return result;
@@ -440,6 +468,13 @@ export class Worker implements IWorker {
         error: (error as Error).message,
       });
     }
+  }
+
+  async shutdown(): Promise<void> {
+    this.closed = true;
+    this.abortController?.abort();
+    await this.activeExecution;
+    await this.stateWrite;
   }
 
   async stopExecution(

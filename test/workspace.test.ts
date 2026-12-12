@@ -360,3 +360,37 @@ Deno.test("添付のID・保存先・配信元を検証し、署名を保存し�
     await Deno.remove(base, { recursive: true });
   }
 });
+
+Deno.test("同時投稿の初回判定は1件だけで、遅い更新で終了状態を戻さない", async () => {
+  const base = await Deno.makeTempDir();
+  try {
+    const ws = new WorkspaceManager(base);
+    await ws.initialize();
+    await ws.saveThreadInfo({
+      threadId: "a",
+      repositoryFullName: null,
+      repositoryLocalPath: null,
+      worktreePath: null,
+      createdAt: "",
+      lastActiveAt: "",
+      status: "active",
+    });
+    assertEquals(
+      await Promise.all([ws.claimFirstMessage("a"), ws.claimFirstMessage("a")]),
+      [true, false],
+    );
+    await Promise.all([
+      ws.updateThread("a", (i) => i.status = "archived"),
+      ws.updateThread("a", (i) => i.status = "active"),
+    ]);
+    assertEquals((await ws.loadThreadInfo("a"))?.status, "archived");
+    await Promise.all([
+      ws.addActiveThread("a"),
+      ws.addActiveThread("b"),
+      ws.removeActiveThread("a"),
+    ]);
+    assertEquals((await ws.loadAdminState())?.activeThreadIds, ["b"]);
+  } finally {
+    await Deno.remove(base, { recursive: true });
+  }
+});
