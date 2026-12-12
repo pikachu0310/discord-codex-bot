@@ -36,5 +36,13 @@ jobs:
           deno-version: v2.x
           cache: true
 
+      - name: Prepare Linux commands for offline tests
+        if: matrix.task.name == 'Test'
+        run: |
+          if ! command -v rsync || ! command -v setsid; then
+            sudo apt-get update
+            sudo apt-get install -y rsync util-linux
+          fi
+
       - name: Run ${{ matrix.task.name }}
         run: ${{ matrix.task.cmd }}

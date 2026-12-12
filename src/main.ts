@@ -958,7 +958,7 @@ client.on(Events.MessageCreate, (message) => {
     let startStatusPromise:
       | ReturnType<typeof getAndApplyCodexStatus>
       | undefined;
-    let typingTimer: number | undefined;
+    let typingTimer: ReturnType<typeof setInterval> | undefined;
     let started = false;
     const startTurn = () => {
       started = true;

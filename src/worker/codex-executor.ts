@@ -71,14 +71,14 @@ export class AppServerConnection {
   private readonly pending = new Map<number, {
     resolve: (value: Packet) => void;
     reject: (error: Error) => void;
-    timer: number;
+    timer: ReturnType<typeof setTimeout>;
   }>();
   private readonly writer: WritableStreamDefaultWriter<Uint8Array>;
   private readonly readerTask: Promise<void>;
   private readonly stderrTask: Promise<void>;
   private readonly encoder = new TextEncoder();
   private closed = false;
-  private exitTimer?: number;
+  private exitTimer?: ReturnType<typeof setTimeout>;
   private readonly streamsAbort = new AbortController();
 
   constructor(
@@ -226,7 +226,7 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
     });
     const emit = (packet: Packet) =>
       onData(new TextEncoder().encode(JSON.stringify(packet) + "\n"));
-    let abortTimer: number | undefined;
+    let abortTimer: ReturnType<typeof setTimeout> | undefined;
     const stopped = () => ok({ code: 0, stderr: new Uint8Array() });
     const abort = () => {
       const active = this.active;

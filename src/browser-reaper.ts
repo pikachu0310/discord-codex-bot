@@ -212,7 +212,7 @@ export class OrphanBrowserReaper {
   private readonly now: () => number;
   private readonly log: (message: string) => void;
   private running: Promise<BrowserReapTarget[]> | null = null;
-  private timer?: number;
+  private timer?: ReturnType<typeof setInterval>;
 
   constructor(private readonly options: BrowserReaperOptions) {
     this.minAgeSec = options.minAgeSec ?? 60;
