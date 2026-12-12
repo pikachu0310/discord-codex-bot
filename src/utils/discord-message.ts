@@ -41,7 +41,8 @@ function splitTextSegment(
   let start = 0;
 
   while (start < text.length) {
-    const end = Math.min(start + chunkSize, text.length);
+    let end = Math.min(start + chunkSize, text.length);
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
     let slice = text.slice(start, end);
 
     if (end < text.length) {
@@ -75,6 +76,9 @@ function splitCodeBlockSegment(
   const pieces: string[] = [];
 
   const firstLineEnd = segment.indexOf("\n");
+  if (
+    firstLineEnd < 0 || firstLineEnd + 7 > chunkSize || !segment.endsWith("```")
+  ) return splitTextSegment(segment, chunkSize);
   const header = firstLineEnd !== -1 ? segment.slice(0, firstLineEnd) : "```";
   const closingIndex = segment.lastIndexOf("```");
   const body = closingIndex !== -1
@@ -83,7 +87,7 @@ function splitCodeBlockSegment(
 
   const perChunkLimit = Math.max(
     1,
-    chunkSize - (header.length + 1 + 3), // header + newline + closing ```
+    chunkSize - (header.length + 2 + 3), // header + newline + closing ```
   );
 
   if (body.length <= perChunkLimit) {
@@ -97,7 +101,8 @@ function splitCodeBlockSegment(
 
   let start = 0;
   while (start < body.length) {
-    const end = Math.min(start + perChunkLimit, body.length);
+    let end = Math.min(start + perChunkLimit, body.length);
+    if (end < body.length && /[\uD800-\uDBFF]/.test(body[end - 1])) end--;
     let slice = body.slice(start, end);
 
     if (end < body.length) {
@@ -129,6 +134,9 @@ export function splitIntoDiscordChunks(
   content: string,
   chunkSize: number = DISCORD.MESSAGE_CHUNK_LENGTH,
 ): string[] {
+  if (!Number.isInteger(chunkSize) || chunkSize < 2) {
+    throw new RangeError("Invalid Discord chunk size");
+  }
   if (!isSendableDiscordContent(content)) {
     return [];
   }

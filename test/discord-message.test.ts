@@ -61,3 +61,14 @@ Deno.test("splitIntoDiscordChunks: コードブロック間の空白だけの区
     "```ts\nconst b = 2;\n```",
   ]);
 });
+
+Deno.test("長いコード見出しや閉じ忘れでも文字数制限を守り絵文字を分断しない", () => {
+  const text = "a" + "🌟".repeat(2400);
+  for (const msg of ["```" + text + "\nabc```", "```ts\n" + text, text]) {
+    const chunks = splitIntoDiscordChunks(msg);
+    assertEquals(chunks.join(""), msg);
+    for (const chunk of chunks) {
+      assert(chunk.length <= 1500 && !/[\uD800-\uDBFF]$/.test(chunk));
+    }
+  }
+});
