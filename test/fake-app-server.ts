@@ -81,7 +81,37 @@ for await (
       turn: { id: "turn-1" },
     });
     await send({ id: packet.id, result: { turn: { id: "turn-1" } } });
-    if (scenario === "async-questions" || scenario === "async-idle") {
+    if (scenario === "limit") {
+      await notify("turn/completed", {
+        threadId: "thread-1",
+        turn: {
+          id: "turn-1",
+          status: "failed",
+          error: { codexErrorInfo: "usageLimitExceeded" },
+        },
+      });
+    } else if (scenario === "async-message") {
+      await notify("item/completed", {
+        threadId: "thread-1",
+        item: {
+          type: "agentMessage",
+          phase: "final_answer",
+          delivery: "async",
+          questions: null,
+          text: "追記",
+        },
+      });
+      await complete();
+    } else if (scenario === "secret") {
+      await send({
+        id: "secret",
+        method: "item/tool/requestUserInput",
+        params: {
+          threadId: "thread-1",
+          questions: [{ id: "one", question: "秘密", isSecret: true }],
+        },
+      });
+    } else if (scenario === "async-questions" || scenario === "async-idle") {
       const text = packet.params.input[0].text;
       if (text.startsWith("質問「")) {
         await notify("test/answer-input", { text });
@@ -171,6 +201,8 @@ for await (
     await notify("test/interrupted", {});
     await send({ id: packet.id, result: {} });
     await complete("interrupted");
+  } else if (packet.id === "secret" && packet.error) {
+    await complete();
   } else if (packet.id === "question-request") {
     if (packet.error) throw new Error("Question was not handled");
     await notify("test/answer", packet.result);

@@ -1,3 +1,4 @@
+import { runCodex } from "./utils/codex-process.ts";
 import { err, ok, Result } from "neverthrow";
 
 export interface CodexUpdateResult {
@@ -17,43 +18,19 @@ export async function updateCodexCli(
   timeoutMs = DEFAULT_UPDATE_TIMEOUT_MS,
 ): Promise<Result<CodexUpdateResult, CodexUpdateError>> {
   try {
-    const command = new Deno.Command("codex", {
-      args: ["update"],
-      stdout: "piped",
-      stderr: "piped",
-    });
-    const process = command.spawn();
-    const stdoutPromise = new Response(process.stdout).arrayBuffer();
-    const stderrPromise = new Response(process.stderr).arrayBuffer();
-
-    let timedOut = false;
-    const timeout = delay(timeoutMs).then(() => {
-      timedOut = true;
-      try {
-        process.kill("SIGKILL");
-      } catch {
-        // The process may have already exited.
-      }
-    });
-
-    const status = await Promise.race([
-      process.status,
-      timeout.then(() => process.status.catch(() => ({ code: 124 }))),
-    ]);
-    const [stdout, stderr] = await Promise.all([
-      stdoutPromise,
-      stderrPromise,
-    ]);
-    const output = `${decodeOutput(stdout)}${decodeOutput(stderr)}`.trim();
-
+    const { code, stdout, stderr, timedOut } = await runCodex(
+      ["update"],
+      timeoutMs,
+    );
+    const output = (stdout + stderr).trim();
     if (timedOut) {
       return err({ type: "COMMAND_TIMEOUT", output });
     }
-    if (status.code !== 0) {
-      return err({ type: "COMMAND_FAILED", code: status.code, output });
+    if (code !== 0) {
+      return err({ type: "COMMAND_FAILED", code: code, output });
     }
     return ok({
-      code: status.code,
+      code: code,
       output,
       version: await getCodexVersion(),
     });
@@ -95,29 +72,16 @@ export function formatCodexUpdateError(error: CodexUpdateError): string {
   }
 }
 
-function decodeOutput(output: ArrayBuffer | Uint8Array): string {
-  return new TextDecoder().decode(output);
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 async function getCodexVersion(): Promise<string | undefined> {
   try {
-    const command = new Deno.Command("codex", {
-      args: ["--version"],
-      stdout: "piped",
-      stderr: "piped",
-    });
-    const { code, stdout, stderr } = await command.output();
-    if (code !== 0) return undefined;
-    const versionOutput = decodeOutput(stdout).trim() ||
-      decodeOutput(stderr).trim();
-    const version = versionOutput.split(/\r?\n/)[0]?.trim();
-    return version || undefined;
+    const { code, stdout, stderr, timedOut } = await runCodex(
+      ["--version"],
+      5000,
+    );
+    if (timedOut || code !== 0) return;
+    return (stdout.trim() || stderr.trim()).split(/\r?\n/)[0] || undefined;
   } catch {
-    return undefined;
+    return;
   }
 }
 

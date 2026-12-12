@@ -37,6 +37,9 @@ export interface SystemCheckResult {
 }
 
 const REQUIRED_COMMANDS: SystemRequirement[] = [
+  ...(Deno.build.os === "linux"
+    ? [{ command: "setsid", description: "Isolate Codex process groups" }]
+    : []),
   {
     command: "git",
     description: "Git version control system",

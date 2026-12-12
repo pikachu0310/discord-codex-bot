@@ -1,3 +1,4 @@
+import { signalCodex, spawnCodex } from "../utils/codex-process.ts";
 import {
   DEFAULT_MODEL_PRESET,
   MODEL_PRESETS,
@@ -46,6 +47,7 @@ interface Question {
   id: string;
   header: string;
   question: string;
+  isSecret?: boolean;
   options?: { label: string; description: string }[] | null;
 }
 interface InputRequest {
@@ -73,7 +75,7 @@ export class AppServerConnection {
   }>();
   private readonly writer: WritableStreamDefaultWriter<Uint8Array>;
   private readonly readerTask: Promise<void>;
-  private readonly stderrTask: Promise<string>;
+  private readonly stderrTask: Promise<void>;
   private readonly encoder = new TextEncoder();
   private closed = false;
   private readonly streamsAbort = new AbortController();
@@ -85,10 +87,10 @@ export class AppServerConnection {
     private readonly requestTimeoutMs = 30_000,
   ) {
     this.writer = process.stdin.getWriter();
-    this.stderrTask = new Response(process.stderr.pipeThrough(
-      new TransformStream(),
+    this.stderrTask = process.stderr.pipeTo(
+      new WritableStream({ write() {} }),
       { signal: this.streamsAbort.signal },
-    )).text().catch(() => "");
+    ).catch(() => {});
     this.readerTask = this.read();
   }
 
@@ -156,23 +158,20 @@ export class AppServerConnection {
     }
   }
 
-  async dispose(): Promise<string> {
-    // npm's codex launcher forwards SIGTERM to the native child. SIGKILL
-    // kills only the launcher, leaving the child holding stdout/stderr open.
+  async dispose(): Promise<void> {
     const timeout = setTimeout(() => {
-      try {
-        this.process.kill("SIGKILL");
-      } catch { /* Already exited. */ }
+      signalCodex(this.process, "SIGKILL");
       this.streamsAbort.abort();
     }, PROCESS.TERMINATION_TIMEOUT_MS);
     try {
-      try {
-        this.process.kill("SIGTERM");
-      } catch { /* Already exited. */ }
-      await this.process.status.catch(() => {});
-      await this.readerTask;
-      await this.writer.close().catch(() => {});
-      return await this.stderrTask;
+      const close = this.writer.close().catch(() => {});
+      signalCodex(this.process, "SIGTERM");
+      await Promise.all([
+        this.process.status,
+        this.readerTask,
+        this.stderrTask,
+        close,
+      ]);
     } finally {
       clearTimeout(timeout);
       this.writer.releaseLock();
@@ -194,13 +193,7 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
 
   constructor(
     private readonly spawnProcess = (cwd: string) =>
-      new Deno.Command(CODEX.COMMAND, {
-        args: ["app-server"],
-        cwd,
-        stdin: "piped",
-        stdout: "piped",
-        stderr: "piped",
-      }).spawn(),
+      spawnCodex(["app-server"], cwd, CODEX.COMMAND),
   ) {}
 
   async executeStreaming(
@@ -237,9 +230,7 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
         );
       } else {
         finish(stopped());
-        try {
-          connection?.process.kill("SIGTERM");
-        } catch { /* Already exited. */ }
+        if (connection) signalCodex(connection.process, "SIGTERM");
       }
     };
     try {
@@ -300,10 +291,7 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
       abortSignal?.removeEventListener("abort", abort);
       this.active = undefined;
       markReady();
-      if (connection) {
-        const stderr = await connection.dispose();
-        if (stderr.trim()) emit({ type: "error", message: stderr });
-      }
+      await connection?.dispose();
       if (abortSignal?.aborted) {
         this.asyncQuestions = [];
         emit({ type: "result", result: "⛔ Codex実行を中断しました。" });
@@ -510,7 +498,18 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
       active.turnId = "";
       active.requests = [];
       const turn = params.turn as Packet;
-      if (turn.status === "failed") {
+      if (turn.status === "interrupted") {
+        this.asyncQuestions = [];
+        active.emit({ type: "result", result: "⛔ Codex実行を中断しました。" });
+        finish(ok({ code: 0, stderr: new Uint8Array() }));
+      } else if (
+        turn.status === "failed" &&
+        ["usageLimitExceeded", "rateLimitExceeded"].includes(
+          String((turn.error as Packet)?.codexErrorInfo),
+        )
+      ) {
+        finish(err({ type: "RATE_LIMIT" }));
+      } else if (turn.status !== "completed") {
         finish(failure((turn.error as Packet)?.message ?? "Codex turn failed"));
       } else {
         finish(ok({ code: 0, stderr: new Uint8Array() }));
@@ -531,6 +530,10 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
         // request_user_input_async is delivered as a final_answer item while
         // the turn is still running. Publishing it only at turn end deadlocks
         // users who cannot see the question Codex is waiting for.
+        if (!questions.length && item.delivery === "async") {
+          active.emit({ type: "progress", item: { text: item.text } });
+          return;
+        }
         if (questions.length) {
           this.asyncQuestions = questions.map((question, index) => ({
             id: `${crypto.randomUUID()}:0`,
@@ -591,7 +594,15 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
           answers: {},
           index: 0,
         };
-        if (request.questions.length === 0) {
+        if (request.questions.some((q) => q.isSecret)) {
+          void active.connection.write({
+            id: request.id,
+            error: {
+              code: -32602,
+              message: "Secret input is unavailable over Discord",
+            },
+          }).catch((error) => finish(failure(error)));
+        } else if (request.questions.length === 0) {
           void active.connection.write({
             id: request.id,
             result: { answers: {} },

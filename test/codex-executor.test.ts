@@ -372,3 +372,24 @@ Deno.test("モデル4種: start・resumeとturn/startの両方でモデル・eff
     }
   }
 });
+
+Deno.test("利用制限を構造化エラーで判定する", async () => {
+  assertEquals(
+    (await setup("limit").run())._unsafeUnwrapErr().type,
+    "RATE_LIMIT",
+  );
+});
+Deno.test("非同期メッセージは進捗として扱い、機密入力は質問にしない", async () => {
+  for (const scenario of ["secret", "async-message"]) {
+    const t = setup(scenario);
+    assertEquals((await t.run()).isOk(), true);
+    assertEquals(
+      t.packets.filter((p) => p.type === "progress").length,
+      scenario === "secret" ? 0 : 1,
+    );
+    assertEquals(
+      t.packets.filter((p) => p.type === "item.completed").length,
+      1,
+    );
+  }
+});

@@ -114,12 +114,12 @@ export class CodexStreamProcessor {
       return compactText;
     }
     // Only explicit user-facing messages belong in Discord. Tool output,
-    // reasoning, raw RPC notifications and unknown events remain in local logs.
+    // reasoning, raw RPC notifications and unknown events are discarded.
     const item = asRecord(json.item);
     if (eventType === "progress") return flattenText(item?.text);
     if (
       eventType === "item.completed" && item?.type === "agent_message" &&
-      item.phase === "commentary"
+      (item.phase === "commentary" || item.phase === "partial_answer")
     ) return flattenText(item.text);
     return "";
   }
@@ -185,7 +185,10 @@ export class CodexStreamProcessor {
       const item = asRecord(json.item);
       if (!item) return "";
 
-      if (item.type === "agent_message" && item.phase !== "commentary") {
+      if (
+        item.type === "agent_message" && item.phase !== "commentary" &&
+        item.phase !== "partial_answer"
+      ) {
         return flattenText(item);
       }
 

@@ -1,3 +1,4 @@
+import { spawnCodex } from "./utils/codex-process.ts";
 import { err, ok, Result } from "neverthrow";
 import { AppServerConnection } from "./worker/codex-executor.ts";
 
@@ -58,13 +59,7 @@ export class CodexStatusProvider {
   ): Promise<Result<CodexUsageStatus, CodexStatusError>> {
     let connection: AppServerConnection | undefined;
     try {
-      const process = new Deno.Command(this.options.command ?? "codex", {
-        args: ["app-server"],
-        cwd,
-        stdin: "piped",
-        stdout: "piped",
-        stderr: "piped",
-      }).spawn();
+      const process = spawnCodex(["app-server"], cwd, this.options.command);
       connection = new AppServerConnection(
         process,
         () => {},
@@ -96,8 +91,8 @@ export function parseCodexRateLimits(
 ): Result<CodexUsageStatus, CodexStatusError> {
   type Window = {
     usedPercent: number;
-    windowDurationMins: number;
-    resetsAt: number;
+    windowDurationMins: number | null;
+    resetsAt: number | null;
   };
   type Bucket = { primary?: Window | null; secondary?: Window | null };
   const buckets = response.rateLimitsByLimitId as
@@ -107,13 +102,15 @@ export function parseCodexRateLimits(
   const windows = [bucket?.primary, bucket?.secondary];
   const limit = (minutes: number): CodexUsageLimit | undefined => {
     const window = windows.find((w) => w?.windowDurationMins === minutes);
-    if (
-      !window || !Number.isFinite(window.usedPercent) ||
-      !Number.isFinite(window.resetsAt)
-    ) return;
+    if (!window || !Number.isFinite(window.usedPercent)) return;
+    const date = window.resetsAt === null || !Number.isFinite(window.resetsAt)
+      ? undefined
+      : new Date(window.resetsAt * 1000);
     return {
       percentLeft: Math.max(0, Math.min(100, 100 - window.usedPercent)),
-      resets: formatDateTimeInZone(new Date(window.resetsAt * 1000), timeZone),
+      resets: date && Number.isFinite(date.getTime())
+        ? formatDateTimeInZone(date, timeZone)
+        : "不明",
     };
   };
   const weekly = limit(10080);

@@ -169,3 +169,14 @@ Deno.test("CodexStreamProcessor: ツール出力と未知のイベントを返�
   assertEquals(final.text, undefined);
   assertEquals(final.finalText, "完了しました");
 });
+
+Deno.test("partial_answerは進捗にだけ表示する", () => {
+  const line = new CodexStreamProcessor().parseLine(
+    JSON.stringify({
+      type: "item.completed",
+      item: { type: "agent_message", phase: "partial_answer", text: "途中" },
+    }),
+  );
+  assertEquals(line.text, "途中");
+  assertEquals(line.finalText, undefined);
+});

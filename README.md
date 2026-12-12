@@ -56,8 +56,9 @@ Bot を起動・運用するホストには次のコマンドが必要です。
 | `codex`  | 必須 | Discord から受け取った依頼を実行する Codex CLI です。                                                        |
 | `gh`     | 任意 | Bot 本体の起動には不要です。リポジトリ管理やこのプロジェクトの PR 作成など、開発・運用補助で使うと便利です。 |
 
-起動時に `git`、`codex`、作業コピー用の `rsync` を検査します。`deno` は
-`deno task start` 自体の実行に必要です。
+起動時に `git`、`codex`、作業コピー用の `rsync`、Linux では
+`setsid`（util-linux）を検査します。`deno` は `deno task start`
+自体の実行に必要です。
 
 インストール例:
 
@@ -66,8 +67,8 @@ Bot を起動・運用するホストには次のコマンドが必要です。
 curl -fsSL https://deno.land/install.sh | sh
 
 # Codex CLI
-npm install -g @openai/codex
-codex --login
+npm install -g @openai/codex@0.177.3
+codex login
 
 # GitHub CLI（任意）
 brew install gh
@@ -243,10 +244,11 @@ Discordへ送るのは、Codexの進捗メッセージ・質問・最終回答�
 再起動後も有効です。作業中に変更すると次のターンから適用されます。
 初回のスレッド名生成にも、そのスレッドの設定を使います。
 
-2026-11-21 に OCI の Bot 専用 Codex CLI 0.171.0 で、4
-通りの設定すべてで応答を確認しました。 0.163.0 では GPT-6.2
-がモデル一覧に出ず、実行時に `model_not_found` が返ります。 この場合は Bot
-が起動する環境の Codex CLI を更新してください。
+2026-12-12 に WSL で Codex CLI 0.177.3 の初期化と終了を確認しました。 同版の
+`codex app-server generate-ts --experimental` で通信形式を確認し、
+認証が必要な会話・利用枠は模擬サーバーと固定の応答例でテストしています。
+利用枠のリセット時刻が取得できない場合は「不明」と表示します。
+モデルの利用可否は実行環境で確認してください。
 
 許可した人はサーバー上で Bot の OS ユーザーと同じ権限でコマンドを実行できます。
 専用の隔離環境を用意して、信頼できる利用者とリポジトリに限定してください。
@@ -324,7 +326,7 @@ Bot 起動時のシステムチェックに失敗しています。Bot を起動
 
 ### Codex が認証エラーになる
 
-Bot を起動するユーザーで `codex --login` を完了してください。systemd
+Bot を起動するユーザーで `codex login` を完了してください。systemd
 などで別ユーザーとして起動する場合、その実行ユーザー側で認証が必要です。
 
 ### private repository を使いたい

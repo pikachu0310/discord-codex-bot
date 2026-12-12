@@ -171,3 +171,18 @@ Deno.test("parseCodexRateLimits: codexの枠を選び、usedから残量を算�
   assertEquals(result._unsafeUnwrap().weekly.percentLeft, 65);
   assertEquals(parseCodexRateLimits({}).isErr(), true);
 });
+
+Deno.test("0.177.3 のリセット時刻がnullでも週の残量は表示する", async () => {
+  const { parseCodexRateLimits } = await import("../src/codex-status.ts");
+  const status = parseCodexRateLimits({
+    rateLimitsByLimitId: null,
+    rateLimits: {
+      primary: { windowDurationMins: 10080, usedPercent: 31, resetsAt: null },
+      secondary: null,
+    },
+  });
+  assertEquals(status._unsafeUnwrap().weekly, {
+    percentLeft: 69,
+    resets: "不明",
+  });
+});

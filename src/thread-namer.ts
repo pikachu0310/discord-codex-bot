@@ -1,3 +1,4 @@
+import { runCodex } from "./utils/codex-process.ts";
 import {
   DEFAULT_MODEL_PRESET,
   MODEL_PRESETS,
@@ -107,36 +108,36 @@ export async function generateConversationNamesWithCodex(
     `Codex:\n${firstResponse}`,
   ].filter(Boolean).join("\n");
 
-  const command = new Deno.Command(CODEX.COMMAND, {
-    args: [
-      "exec",
-      "--json",
-      "--color",
-      "never",
-      "--ephemeral",
-      "--sandbox",
-      "read-only",
-      "--config",
-      `model_reasoning_effort="${MODEL_PRESETS[preset].effort}"`,
-      "--model",
-      MODEL_PRESETS[preset].model,
-      prompt,
-    ],
-    cwd,
-    stdout: "piped",
-    stderr: "piped",
-  });
-
+  const args = [
+    "exec",
+    "--json",
+    "--color",
+    "never",
+    "--ephemeral",
+    "--sandbox",
+    "read-only",
+    "--config",
+    `model_reasoning_effort="${MODEL_PRESETS[preset].effort}"`,
+    "--model",
+    MODEL_PRESETS[preset].model,
+    "-",
+  ];
   let lastError = "metadata generation failed";
   for (let attempt = 1; attempt <= MAX_GENERATION_ATTEMPTS; attempt++) {
     try {
-      const { code, stdout, stderr } = await command.output();
+      const { code, stdout, timedOut } = await runCodex(
+        args,
+        60000,
+        cwd,
+        prompt,
+      );
+      if (timedOut) return err("metadata generation timed out");
       if (code !== 0) {
-        lastError = new TextDecoder().decode(stderr) || lastError;
+        lastError = "metadata generation failed (" + code + ")";
       } else {
         const processor = new CodexStreamProcessor();
         let candidate = "";
-        for (const line of new TextDecoder().decode(stdout).split("\n")) {
+        for (const line of stdout.split("\n")) {
           const parsed = processor.parseLine(line);
           if (parsed.finalText) candidate = parsed.finalText;
           else if (parsed.text && !candidate) candidate = parsed.text;

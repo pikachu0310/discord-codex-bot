@@ -54,7 +54,7 @@ Deno.test("generateConversationNamesWithCodex: stdoutを一度だけ回収する
     const argsFile = `${dir}/args`;
     await Deno.writeTextFile(
       fakeCodex,
-      `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\nprintf '%s\\n' '${event}'\n`,
+      `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\ncat > '${argsFile}.stdin'\nprintf '%s\\n' '${event}'\n`,
     );
     await Deno.chmod(fakeCodex, 0o755);
     Deno.env.set("PATH", `${dir}:${originalPath ?? ""}`);
@@ -76,8 +76,9 @@ Deno.test("generateConversationNamesWithCodex: stdoutを一度だけ回収する
       argv,
       'model_reasoning_effort="medium"\n--model\ngpt-6.2-astra',
     );
+    assertEquals(argv.includes("依頼"), false);
     assertStringIncludes(
-      argv,
+      await Deno.readTextFile(argsFile + ".stdin"),
       "threadNameは英語、branchSlugは日本語で作成してください",
     );
   } finally {

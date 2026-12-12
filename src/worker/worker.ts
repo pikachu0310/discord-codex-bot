@@ -10,7 +10,7 @@ import {
   type SavedAttachment,
 } from "../attachments.ts";
 import { GitRepository } from "../git-utils.ts";
-import { MESSAGES, PROCESS } from "../constants.ts";
+import { MESSAGES } from "../constants.ts";
 import { splitIntoDiscordChunks } from "../utils/discord-message.ts";
 import { WorkerState, WorkspaceManager } from "../workspace/workspace.ts";
 import {
@@ -451,21 +451,8 @@ export class Worker implements IWorker {
 
     this.abortController.abort();
     const process = this.codexProcess;
-    const timer = setTimeout(() => {
-      try {
-        process?.kill("SIGKILL");
-      } catch {
-        // ignore
-      }
-    }, PROCESS.TERMINATION_TIMEOUT_MS);
-
-    try {
-      // No child exists while startup progress is being delivered. Waiting
-      // there can deadlock a callback that itself requested cancellation.
-      if (process) await this.activeExecution;
-    } finally {
-      clearTimeout(timer);
-    }
+    // The executor owns interrupt, graceful termination and forced cleanup.
+    if (process) await this.activeExecution;
 
     if (onProgress) {
       await onProgress("⛔ Codex実行を中断しました。");
