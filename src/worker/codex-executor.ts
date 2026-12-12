@@ -78,6 +78,7 @@ export class AppServerConnection {
   private readonly stderrTask: Promise<void>;
   private readonly encoder = new TextEncoder();
   private closed = false;
+  private exitTimer?: number;
   private readonly streamsAbort = new AbortController();
 
   constructor(
@@ -92,6 +93,13 @@ export class AppServerConnection {
       { signal: this.streamsAbort.signal },
     ).catch(() => {});
     this.readerTask = this.read();
+    // A descendant can hold stdout open after the app-server has exited.
+    // Allow buffered notifications to drain, then break the read loop.
+    void process.status.then(() => {
+      if (!this.closed) {
+        this.exitTimer = setTimeout(() => this.streamsAbort.abort(), 500);
+      }
+    });
   }
 
   async write(packet: Packet): Promise<void> {
@@ -149,6 +157,7 @@ export class AppServerConnection {
       closeError = error instanceof Error ? error : new Error(String(error));
     } finally {
       this.closed = true;
+      clearTimeout(this.exitTimer);
       for (const request of this.pending.values()) {
         clearTimeout(request.timer);
         request.reject(closeError);
@@ -174,6 +183,8 @@ export class AppServerConnection {
       ]);
     } finally {
       clearTimeout(timeout);
+      clearTimeout(this.exitTimer);
+      signalCodex(this.process, "SIGKILL");
       this.writer.releaseLock();
     }
   }
@@ -230,7 +241,14 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
         );
       } else {
         finish(stopped());
-        if (connection) signalCodex(connection.process, "SIGTERM");
+        if (connection) {
+          const child = connection.process;
+          signalCodex(child, "SIGTERM");
+          abortTimer = setTimeout(
+            () => signalCodex(child, "SIGKILL"),
+            PROCESS.TERMINATION_TIMEOUT_MS,
+          );
+        }
       }
     };
     try {
@@ -245,12 +263,14 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
         },
         (error) => finish(failure(error)),
       );
-      onProcessStart?.(connection.process);
       abortSignal?.addEventListener("abort", abort, { once: true });
+      onProcessStart?.(connection.process);
+      if (abortSignal?.aborted) return stopped();
       await connection.request("initialize", {
         clientInfo: { name: "discord_codex_bot", version: "1.0.0" },
         capabilities: { experimentalApi: true },
       });
+      if (abortSignal?.aborted) return stopped();
       await connection.write({ method: "initialized", params: {} });
       const { model, effort } =
         MODEL_PRESETS[options.modelPreset ?? DEFAULT_MODEL_PRESET];
@@ -268,6 +288,7 @@ export class DefaultCodexCommandExecutor implements CodexCommandExecutor {
             : {}),
         },
       );
+      if (abortSignal?.aborted) return stopped();
       const threadId = (thread.thread as Packet).id as string;
       emit({ type: "thread.started", thread_id: threadId });
       this.active = { connection, threadId, turnId: "", requests: [], emit };

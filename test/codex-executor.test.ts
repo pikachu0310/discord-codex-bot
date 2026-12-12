@@ -393,3 +393,31 @@ Deno.test("非同期メッセージは進捗として扱い、機密入力は質
     );
   }
 });
+
+Deno.test("App Server: 起動コールバック内の中断で初期化を進めない", async () => {
+  const controller = new AbortController();
+  const packets: Uint8Array[] = [];
+  const executor = new DefaultCodexCommandExecutor(() =>
+    new Deno.Command(Deno.execPath(), {
+      args: [
+        "run",
+        "--quiet",
+        new URL("./fake-app-server.ts", import.meta.url).pathname,
+        "complete",
+      ],
+      stdin: "piped",
+      stdout: "piped",
+      stderr: "piped",
+    }).spawn()
+  );
+  await executor.executeStreaming(
+    { cwd: Deno.cwd(), prompt: "test" },
+    (data) => packets.push(data),
+    controller.signal,
+    () => controller.abort(),
+  );
+  assertEquals(
+    packets.map((data) => JSON.parse(new TextDecoder().decode(data)).type),
+    ["result"],
+  );
+});

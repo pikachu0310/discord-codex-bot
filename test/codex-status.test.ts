@@ -186,3 +186,26 @@ Deno.test("0.177.3 のリセット時刻がnullでも週の残量は表示する
     resets: "不明",
   });
 });
+
+Deno.test("App Server: 本体が終了し子だけが出力を保持しても切断を検出する", async () => {
+  if (Deno.build.os !== "linux") return;
+  const { CodexStatusProvider } = await import("../src/codex-status.ts");
+  const dir = await Deno.makeTempDir();
+  try {
+    const path = dir + "/codex";
+    await Deno.writeTextFile(
+      path,
+      "#!/bin/sh\nread request\nsleep 5 &\nexit 1\n",
+      { mode: 0o700 },
+    );
+    const start = Date.now();
+    const result = await new CodexStatusProvider({
+      command: path,
+      timeoutMs: 6000,
+    }).getStatus(dir);
+    assertEquals(result.isErr(), true);
+    assertEquals(Date.now() - start < 3500, true);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
