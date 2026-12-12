@@ -59,6 +59,8 @@ Deno.test("formatCodexUpdateError: 失敗メッセージを整形する", () => 
 });
 
 Deno.test("CLI更新の終了後にタイマーを残さず、タイムアウト時に子も止める", async () => {
+  // A POSIX shell fixture cannot shadow codex.exe on Windows.
+  if (Deno.build.os !== "linux") return;
   const dir = await Deno.makeTempDir();
   const original = Deno.env.get("PATH");
   try {

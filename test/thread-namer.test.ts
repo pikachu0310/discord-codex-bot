@@ -38,6 +38,7 @@ Deno.test("parseConversationNames: Unicodeのブランチタイトルを保持�
 });
 
 Deno.test("generateConversationNamesWithCodex: stdoutを一度だけ回収する", async () => {
+  if (Deno.build.os === "windows") return;
   const dir = await Deno.makeTempDir();
   const originalPath = Deno.env.get("PATH");
   try {
@@ -89,6 +90,7 @@ Deno.test("generateConversationNamesWithCodex: stdoutを一度だけ回収する
 });
 
 Deno.test("generateConversationNamesWithCodex: 失敗を最大3回試す", async () => {
+  if (Deno.build.os === "windows") return;
   const dir = await Deno.makeTempDir();
   const originalPath = Deno.env.get("PATH");
   try {
