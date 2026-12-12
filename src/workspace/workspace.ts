@@ -410,32 +410,36 @@ export class WorkspaceManager {
   async saveAdminState(adminState: AdminState): Promise<void> {
     adminState.lastUpdated = new Date().toISOString();
     const snapshot = structuredClone(adminState);
-    await this.writes.run(
-      "admin",
-      () =>
-        writeJson(join(this.config.adminDir, "active_threads.json"), snapshot),
-    );
+    await this.writes.run("admin", () => this.writeAdminState(snapshot));
+  }
+
+  // All access that changes membership uses the same queue as full snapshots.
+  // Never re-enter the queue while holding it.
+  private writeAdminState(state: AdminState) {
+    return writeJson(join(this.config.adminDir, "active_threads.json"), state);
   }
 
   async addActiveThread(threadId: string): Promise<void> {
-    await this.writes.run("membership", async () => {
+    await this.writes.run("admin", async () => {
       const admin = await this.loadAdminState() ??
         { activeThreadIds: [] as string[], lastUpdated: "" };
       if (!admin.activeThreadIds.includes(threadId)) {
         admin.activeThreadIds.push(threadId);
       }
-      await this.saveAdminState(admin);
+      admin.lastUpdated = new Date().toISOString();
+      await this.writeAdminState(admin);
     });
   }
 
   async removeActiveThread(threadId: string): Promise<void> {
-    await this.writes.run("membership", async () => {
+    await this.writes.run("admin", async () => {
       const admin = await this.loadAdminState();
       if (!admin) return;
       admin.activeThreadIds = admin.activeThreadIds.filter((id) =>
         id !== threadId
       );
-      await this.saveAdminState(admin);
+      admin.lastUpdated = new Date().toISOString();
+      await this.writeAdminState(admin);
     });
   }
 

@@ -394,3 +394,22 @@ Deno.test("同時投稿の初回判定は1件だけで、遅い更新で終了�
     await Deno.remove(base, { recursive: true });
   }
 });
+
+Deno.test("管理状態の保存に続く同時追加と削除は直前の保存を反映する", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const ws = new WorkspaceManager(root);
+    await ws.initialize();
+    await Promise.all([
+      ws.saveAdminState({
+        activeThreadIds: ["keep", "remove"],
+        lastUpdated: "",
+      }),
+      ws.addActiveThread("new"),
+      ws.removeActiveThread("remove"),
+    ]);
+    assertEquals((await ws.loadAdminState())?.activeThreadIds, ["keep", "new"]);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
