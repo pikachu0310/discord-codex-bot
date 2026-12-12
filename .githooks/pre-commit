@@ -8,11 +8,10 @@ set -eu
 SCRIPT_DIR=$(dirname "$0")
 . "$SCRIPT_DIR/../scripts/run-quality-checks.sh"
 
-# Run all checks with auto-fix mode for formatting
-if run_all_checks "fix"; then
+# Never stage unrelated edits or overwrite a partially staged file.
+if run_all_checks "check"; then
     # Record successful check timestamp for commit-msg hook
-    mkdir -p .git
-    date +%s > .git/.last-precommit-check
+    date +%s > "$(git rev-parse --git-path .last-precommit-check)"
     exit 0
 else
     exit 1

@@ -1,18 +1,13 @@
 #!/bin/sh
 
-# commit-msg hook to prevent bypassing pre-commit checks
-# This hook checks if the commit was made with --no-verify
-
-# Check if GIT_SKIP_HOOKS is set (indicates --no-verify was used)
 if [ "$GIT_SKIP_HOOKS" = "1" ]; then
     echo "❌ Commits with --no-verify are not allowed!"
     echo "Please run the pre-commit checks before committing."
     exit 1
 fi
 
-# Additional check: Look for signs that pre-commit wasn't run
-# by checking if the last format/lint/test run was recent
-LAST_CHECK_FILE=".git/.last-precommit-check"
+# Verify that the pre-commit checks finished in this worktree.
+LAST_CHECK_FILE=$(git rev-parse --git-path .last-precommit-check) || exit 1
 
 if [ -f "$LAST_CHECK_FILE" ]; then
     LAST_CHECK_TIME=$(cat "$LAST_CHECK_FILE")

@@ -24,25 +24,11 @@ run_all_checks() {
     
     echo "🔍 Running quality checks..."
     
-    # Format check/fix
     if [ "$mode" = "fix" ]; then
-        echo "📝 Running formatter..."
-        # Get list of changed files before formatting
-        CHANGED_FILES=$(git diff --name-only)
-        deno task fmt:quiet
-        # Check if any files were modified by formatter
-        if [ -n "$(git diff --name-only)" ]; then
-            echo "🔧 Files were auto-formatted. Adding formatted files to commit..."
-            # Only add files that were actually changed by the formatter
-            git diff --name-only | xargs -r git add
-        fi
-    else
-        # Check mode - don't modify files
-        if ! run_check "📝 Checking format..." "deno task fmt:quiet --check" "❌ Format check failed! Run 'deno fmt' で詳細を確認してください。"; then
-            return 1
-        fi
+        run_check "📝 Formatting..." "deno task fmt:quiet" "❌ Format failed!" || return 1
     fi
-    
+    run_check "📝 Checking format..." "deno task fmt:quiet --check" "❌ Run deno fmt and stage the changes." || return 1
+
     # Run linter
     if ! run_check "🧹 Running linter..." "deno task lint:quiet" "❌ Lint check failed! Run 'deno lint' で詳細を確認してください。"; then
         return 1
@@ -54,7 +40,11 @@ run_all_checks() {
     fi
     
     # Run tests
-    if ! run_check "🧪 Running tests..." "deno task test:quiet" "❌ Tests failed! Run 'deno test --allow-read --allow-write --allow-env --allow-run' で詳細を確認してください。"; then
+    # Tests create temporary Git repositories. Do not pass the caller's index.
+    if ! (
+        unset $(git rev-parse --local-env-vars)
+        run_check "🧪 Running tests..." "deno task test:quiet" "❌ Run deno task test for details."
+    ); then
         return 1
     fi
     

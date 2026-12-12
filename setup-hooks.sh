@@ -1,4 +1,5 @@
 #!/bin/sh
+set -e
 
 # Script to install git hooks for the project
 
@@ -12,6 +13,8 @@ if [ -z "$GIT_DIR" ]; then
     exit 1
 fi
 
+# Some working trees do not preserve the executable bit.
+chmod +x .githooks/pre-commit .githooks/commit-msg .githooks/pre-push
 # Configure git to use .githooks directory
 git config core.hooksPath .githooks
 
