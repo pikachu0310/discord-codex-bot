@@ -1,3 +1,4 @@
+import { ALLOW_EVERYONE } from "../env.ts";
 type Actor = { id: string; bot: boolean };
 type Source =
   & { inGuild(): boolean }
@@ -15,5 +16,5 @@ export function canUseBot(
     return false;
   }
   const actor = "author" in source ? source.author : source.user;
-  return !actor.bot && allowed.has(actor.id);
+  return !actor.bot && (allowed.has(ALLOW_EVERYONE) || allowed.has(actor.id));
 }

@@ -1,3 +1,5 @@
+/** `DISCORD_ALLOWED_USER_IDS=*` だけを書くと、チャンネルを見られる全員に許可する。 */
+export const ALLOW_EVERYONE = "*";
 import { err, ok, Result } from "neverthrow";
 
 export interface Env {
@@ -63,12 +65,15 @@ export function getEnv(): Result<Env, EnvError> {
   const ids = Deno.env.get("DISCORD_ALLOWED_USER_IDS")?.split(",").map((id) =>
     id.trim()
   );
-  if (!ids || !ids.every((id) => /^[1-9][0-9]{0,19}$/.test(id))) {
+  const everyone = ids?.length === 1 && ids[0] === ALLOW_EVERYONE;
+  if (
+    !ids || (!everyone && !ids.every((id) => /^[1-9][0-9]{0,19}$/.test(id)))
+  ) {
     return err({
       type: ids ? "INVALID_ENV_VAR" : "MISSING_ENV_VAR",
       variable: "DISCORD_ALLOWED_USER_IDS",
       message:
-        "DISCORD_ALLOWED_USER_IDS must list trusted Discord user IDs separated by commas",
+        "DISCORD_ALLOWED_USER_IDS must list trusted Discord user IDs separated by commas, or be * alone to allow everyone who can see the channel",
     });
   }
   const expandedWorkBaseDir = expandHomeDirectory(workBaseDir);

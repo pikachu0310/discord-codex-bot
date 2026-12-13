@@ -16,3 +16,24 @@ Deno.test("Discordの操作と通常投稿はサーバー内の許可した本�
   assertEquals(canUseBot(allowed, { ...message, webhookId: "456" }), false);
   assertEquals(canUseBot(allowed, { ...message, system: true }), false);
 });
+
+Deno.test("* だけを許可すると、サーバー内の人間は誰でも使えるが Bot と DM は通さない", () => {
+  const everyone = new Set(["*"]);
+  const inGuild = () => true;
+  const user = { id: "999", bot: false };
+  assertEquals(canUseBot(everyone, { inGuild, user }), true);
+  assertEquals(
+    canUseBot(everyone, { inGuild, user: { ...user, bot: true } }),
+    false,
+  );
+  assertEquals(canUseBot(everyone, { inGuild: () => false, user }), false);
+  assertEquals(
+    canUseBot(everyone, {
+      inGuild,
+      author: user,
+      webhookId: "1",
+      system: false,
+    }),
+    false,
+  );
+});

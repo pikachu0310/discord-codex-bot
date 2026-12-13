@@ -38,7 +38,7 @@ Deno.test("getEnv: WORK_BASE_DIRのチルダをHOMEに展開する", () => {
   assertEquals(env.value.WORK_BASE_DIR, "/home/test-user/codex-bot-work");
 });
 
-Deno.test("利用者の明示が必須で、部分一致やワイルドカードを許さない", () => {
+Deno.test("利用者の明示が必須で、部分一致や混在したワイルドカードを許さない", () => {
   Deno.env.set("DISCORD_TOKEN", "token");
   Deno.env.set("WORK_BASE_DIR", "/tmp/work");
   Deno.env.delete("DISCORD_ALLOWED_USER_IDS");
@@ -48,6 +48,11 @@ Deno.test("利用者の明示が必須で、部分一致やワイルドカード
   );
   Deno.env.set("DISCORD_ALLOWED_USER_IDS", "123,*");
   assertEquals(getEnv().isErr(), true);
+  Deno.env.set("DISCORD_ALLOWED_USER_IDS", " * ");
+  assertEquals(
+    getEnv()._unsafeUnwrap().DISCORD_ALLOWED_USER_IDS.has("*"),
+    true,
+  );
   Deno.env.set("DISCORD_ALLOWED_USER_IDS", "123, 456");
   const ids = getEnv()._unsafeUnwrap().DISCORD_ALLOWED_USER_IDS;
   assertEquals(ids.has("12"), false);
