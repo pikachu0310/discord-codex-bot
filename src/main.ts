@@ -1,4 +1,4 @@
-import { canUseBot } from "./utils/discord-access.ts";
+import { canUseBot, isOwnInteraction } from "./utils/discord-access.ts";
 import { SerialQueue } from "./utils/serial.ts";
 import { isModelPreset, MODEL_PRESETS } from "./model-presets.ts";
 import {
@@ -443,6 +443,10 @@ const commands = [
     .toJSON(),
 ];
 
+const OWN_COMMAND_NAMES: ReadonlySet<string> = new Set(
+  commands.map((command) => command.name),
+);
+
 client.on("error", (error) => {
   logUnexpectedError("DiscordClient", error);
 });
@@ -452,15 +456,21 @@ client.once(Events.ClientReady, (readyClient) => {
     console.log(`ログイン完了: ${readyClient.user.tag}`);
 
     const rest = new REST({ version: "10" }).setToken(env.DISCORD_TOKEN);
-    await rest.put(Routes.applicationCommands(readyClient.user.id), {
-      body: commands,
-    });
+    // 同じアプリで相棒の Bot（通話など）も自分のコマンドを登録するので、一括の上書き（PUT）はせず、
+    // 自分のコマンドだけを名前ごとに作る・更新する（POST は同名を上書きする）。
+    for (const command of commands) {
+      await rest.post(Routes.applicationCommands(readyClient.user.id), {
+        body: command,
+      });
+    }
     console.log("スラッシュコマンド登録完了");
   });
 });
 
 client.on(Events.InteractionCreate, (interaction) => {
   void runSafely("InteractionCreate", async () => {
+    // 同じアプリのほかのプロセス（相棒の Bot）宛ての操作には触れない
+    if (!isOwnInteraction(OWN_COMMAND_NAMES, interaction)) return;
     if (!canUseBot(env.DISCORD_ALLOWED_USER_IDS, interaction)) {
       if (interaction.isAutocomplete()) await interaction.respond([]);
       else if (interaction.isRepliable()) {

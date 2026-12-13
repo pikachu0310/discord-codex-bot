@@ -84,6 +84,9 @@ gh auth login
 
 ## Discord 側の準備
 
+同じ Discord
+アプリ（同じトークン）をほかのプロセスと共有できます。スラッシュコマンドは一括で上書きせず、自分のコマンド（`start`・`stop`・`plan`・`model`・`status`・`active-threads`・`close`）だけを作る・更新します。ほかのコマンドやボタンの操作には反応しません。
+
 1. Discord Developer Portal で Application を作成します。
 2. Bot を作成し、Bot Token を取得します。
 3. Bot に必要な Intent を有効化します。
