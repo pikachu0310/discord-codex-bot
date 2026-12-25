@@ -40,13 +40,14 @@
 
 ```bash
 sudo apt install -y git rsync curl unzip
-curl -fsSL https://deno.land/install.sh | sh
+curl -fsSL https://deno.land/install.sh | sh -s -- -y
 npm install -g @openai/codex@0.177.3
 codex login
 ```
 
 Deno を入れたあとは、ターミナルを開き直してください。画面のないサーバーでは
-`codex login --device-auth` を使えます。
+`codex login --device-auth` を使えます。npm が `EACCES`
+で失敗したら、`sudo npm install -g …` で入れてください。
 
 ### 2. Discord の Bot を作る
 

@@ -47,13 +47,14 @@ the Codex CLI needs [Node.js](https://nodejs.org/)):
 
 ```bash
 sudo apt install -y git rsync curl unzip
-curl -fsSL https://deno.land/install.sh | sh
+curl -fsSL https://deno.land/install.sh | sh -s -- -y
 npm install -g @openai/codex@0.177.3
 codex login
 ```
 
 Open a new terminal after installing Deno. On a server without a browser, use
-`codex login --device-auth`.
+`codex login --device-auth`. If npm fails with `EACCES`, use
+`sudo npm install -g …`.
 
 ### 2. Create the Discord bot
 
