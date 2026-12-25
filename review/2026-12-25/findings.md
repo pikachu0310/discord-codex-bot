@@ -28,17 +28,16 @@
 
 ### 6. スレッドの持ち主を区別しない（許可済みなら誰でも他人の作業を操作できる）
 
-- 場所: `src/main.ts:529-547`（`/stop`）、`src/main.ts:549-557`（`/plan`）、`src/main.ts:866-880`（スレッド内のメッセージ）
+- 場所: `src/main.ts:529-547`（`/stop`）、`src/main.ts:549-557`（`/plan`）、`src/main.ts:866-880`（スレッド内のメッセージ）、`src/main.ts:227-264`（質問ボタン。押した人が質問された本人かを見ない）
 - 起きる条件: 許可された人が 2 人以上いる、または `DISCORD_ALLOWED_USER_IDS=*` のとき。権限確認は「許可リストにいるか」だけで、スレッドを始めた人かどうかは見ない。別の人のスレッドで `/stop` を打てば実行を中断でき、`/plan` で計画モードを切り替えられ、普通の文を書けばそのワーカーへの指示になる。
 - 影響: 信頼できる少人数なら仕様として妥当。`*` の運用では、見られる全員が他人の作業を止めたり、他人の作業ツリーで指示を出したりできる。
 - 直し方の案: スレッド情報に始めた人の ID を持たせ、`/stop`・`/plan`・メッセージの入口で照合する（共同作業を許すなら設定で切り替える）。
 
 ## 疑い（確かめきれていない）
 
-### 3. 質問ボタンの押し手と、生の出力の保存（未読の部分）
+### 3. 生の出力の保存に鍵が残る可能性
 
-- 場所: `src/main.ts` の `handleQuestionButton`（未読）、`src/utils/discord-question.ts:43-52`、`src/worker/session-logger.ts:9-31`
-- ボタンの `customId` は `codex-answer:<質問ID>:<番号>` で、押した人の ID を含まない。質問された本人以外（許可済みの別の人）が答えを押せるかは `handleQuestionButton` を読んで確かめる必要がある。番号が選択肢の範囲内かの確認も同じ所で要確認。
+- 場所: `src/worker/session-logger.ts:9-31`
 - `saveRawJsonlOutput` は Codex の生の JSONL をそのままディスクへ保存する。Codex が動かしたコマンドの出力（`env` や設定ファイルの中身など）に鍵が含まれれば、そのまま記録に残る。保存先の権限と保存期間、返事へ出す側（`src/worker/codex-stream-processor.ts`）での伏せ字は未確認。
 
 ### 4. 添付ファイルの保存名
@@ -52,9 +51,11 @@
 - `src/git-utils.ts:25-43` `parseRepository`: `<org>/<repo>` を英数字と `_ . -` に限り、`.` と `..` を拒む。clone は `--` の後ろに URL を置き、シェルを通さず配列で渡す（`src/git-utils.ts:71-76`）。届いた文がオプションやシェルのコマンドになる道は見た範囲では無い。
 - `src/utils/codex-process.ts`: Linux では `setsid` でプロセスグループを作り、時間切れでグループごと `SIGKILL` する。`runCodex` の子プロセスは残らない作り。
 
+- `src/main.ts:227-246` 質問ボタン: 番号が選択肢の範囲外なら `label === undefined` で弾く。待っている質問の ID と一致しないボタンも弾く。二重の回答は実行側の直列キューで再確認するとコメントにある（実行側は未読）。
+
 ## 読めなかった所（次に見るべき順）
 
-1. `src/main.ts:470-865`（スラッシュコマンドとボタンの処理）
+1. `src/main.ts:558-865`（`/start` と残りのスラッシュコマンド）
 2. `src/worker/worker.ts`、`src/worker/codex-executor.ts`（中断、同時に届いたメッセージの扱い、app-server の子プロセスの後始末）
 3. `src/admin/*`（スレッドとワーカーの対応、再起動後の復元）
 4. `src/worker/session-logger.ts`、`src/worker/codex-stream-processor.ts`（記録や返事に鍵が出ないか）
