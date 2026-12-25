@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <meta charset="utf-8">
+  <title>demo player</title>
+  <style>
+  :root {
+    --paper: #f4f1ea;
+    --card: #fffdf8;
+    --ink: #23211d;
+    --muted: #77716a;
+    --line: #ddd6ca;
+    --accent: #0b7a5f;
+    --mine: #e3efe9;
+  }
+  * {
+    box-sizing: border-box;
+    margin: 0;
+  }
+  body {
+    width: 1000px;
+    height: 600px;
+    padding: 24px;
+    display: grid;
+    grid-template-columns: 290px 1fr;
+    gap: 24px;
+    overflow: hidden;
+    background: var(--paper);
+    color: var(--ink);
+    font: 16px/1.55 "Noto Sans CJK JP", sans-serif;
+  }
+  aside {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  h1 {
+    font-size: 23px;
+    line-height: 1.35;
+    margin: 4px 0 20px;
+  }
+  ol {
+    list-style: none;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+  }
+  li {
+    padding: 10px 14px;
+    border-left: 4px solid var(--line);
+    color: var(--muted);
+  }
+  li b {
+    display: block;
+    font-size: 18px;
+    line-height: 1.4;
+  }
+  li span {
+    font-size: 14px;
+    line-height: 1.45;
+    display: block;
+  }
+  li.on {
+    border-color: var(--accent);
+    background: var(--card);
+    color: var(--ink);
+  }
+  li.on b {
+    color: var(--accent);
+  }
+  small {
+    margin-top: auto;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--muted);
+  }
+  main {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  header {
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--line);
+    font-weight: 700;
+    font-size: 17px;
+  }
+  #view {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+  #log {
+    padding: 16px 20px;
+    display: grid;
+    gap: 12px;
+  }
+  .row {
+    display: grid;
+    justify-items: start;
+  }
+  .row.you {
+    justify-items: end;
+  }
+  .bubble {
+    max-width: 90%;
+    padding: 9px 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .you .bubble {
+    background: var(--mine);
+    border-color: transparent;
+  }
+  .command .bubble {
+    font-family: "Noto Sans Mono CJK JP", monospace;
+    font-size: 15px;
+  }
+  .long .bubble {
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .gloss {
+    font-size: 13px;
+    color: var(--accent);
+    margin-top: 3px;
+    max-width: 90%;
+  }
+  .reaction {
+    font-size: 15px;
+    margin-top: 4px;
+    color: var(--muted);
+  }
+  .reaction i {
+    font-style: normal;
+    font-family: "Noto Color Emoji";
+    margin-right: 6px;
+  }
+  .buttons {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .buttons span {
+    border: 1px solid var(--muted);
+    border-radius: 6px;
+    padding: 5px 14px;
+    font-weight: 700;
+  }
+  .buttons .hit {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .buttons .off {
+    opacity: 0.4;
+  }
+  pre {
+    font: 13px/1.5 "Noto Sans Mono CJK JP", monospace;
+    background: var(--paper);
+    padding: 6px 10px;
+    margin-top: 6px;
+    border-radius: 6px;
+  }
+  mark {
+    background: none;
+    color: var(--accent);
+    font-weight: 700;
+  }
+  </style>
+  <aside>
+    <h1></h1>
+    <ol></ol>
+    <small></small>
+  </aside>
+  <main>
+    <header></header>
+    <div id="view">
+      <div id="log"></div>
+    </div>
+  </main>
+  <script>
+  const TEXT = {
+    ja: {
+      title: "Discord のスレッドから Codex に開発を頼む",
+      steps: [
+        ["/start でリポジトリを選ぶ", "専用のスレッドと作業コピーができる"],
+        ["ふつうの文で頼む", "途中経過が同じスレッドに届く"],
+        ["質問にはボタンで答える", "番号や文章で答えてもよい"],
+        ["終わるとメンションで届く", "続きも同じスレッドで頼める"],
+      ],
+      note:
+        "再現：Bot が実際に送る文を使い、AI の返事は用意した例です。画面は説明用で、Discord のものではありません。",
+      channel: "# チャンネル",
+      states: { "👀": "受付", "⚙️": "作業中", "❓": "回答待ち", "✅": "完了" },
+      gloss: [],
+    },
+    en: {
+      title: "Ask Codex to code from a Discord thread",
+      steps: [
+        ["Pick a repo with /start", "Get a thread with its own working copy"],
+        ["Ask in plain words", "Progress arrives in the same thread"],
+        ["Answer with a button", "Or reply with a number or text"],
+        ["Get a ping when it’s done", "Keep going in the same thread"],
+      ],
+      note:
+        "Re-enactment: real bot message formats, scripted AI replies. Illustrative UI, not Discord’s. The bot’s own messages are in Japanese; green notes translate them.",
+      channel: "# channel",
+      states: {
+        "👀": "received",
+        "⚙️": "working",
+        "❓": "waiting for you",
+        "✅": "done",
+      },
+      // One per message in the transcript, in order.
+      gloss: [
+        "",
+        "Repository cloned. A thread is ready.",
+        "Send your request here.",
+        "“The ‘forgot password’ link is broken. Please fix it.”",
+        "Codex has started.",
+        "Found it: the link still points to the old URL. Fixing it and adding tests.",
+        "Codex has a question: what about the old link?  1. Redirect it  2. Remove it",
+        "Answer “Redirect it” received.",
+        "Codex is done: link fixed, old URL redirects, 2 tests added (all passing).",
+      ],
+    },
+  };
+
+  // Seconds before each transcript event, and the step it belongs to.
+  const TIMING = [
+    ["command", 0.4, 0],
+    ["thread", 1.6, 0],
+    ["reply", 0, 0],
+    ["bot", 0.8, 0],
+    ["user", 2.0, 1],
+    ["reaction", 1.6, 1],
+    ["reaction", 0.4, 1],
+    ["bot", 0.1, 1],
+    ["bot", 1.3, 1],
+    ["reaction", 2.2, 2],
+    ["bot", 0, 2],
+    ["click", 2.8, 2],
+    ["bot", 0.5, 2],
+    ["reaction", 1.6, 3],
+    ["bot", 0, 3],
+    ["rename", 1.6, 3],
+  ];
+  const HOLD = 3.6;
+  const TYPE_SECONDS = 1.1;
+  const escape = (s) =>
+    s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+
+  window.load = (transcript, lang) => {
+    const text = TEXT[lang];
+    let at = 0;
+    const events = transcript.map((event, i) => {
+      const [kind, gap, step] = TIMING[i] ?? [];
+      if (!(kind in event)) {
+        throw new Error(`TIMING[${i}] does not match the transcript`);
+      }
+      at += gap;
+      return { ...event, at, step };
+    });
+    const threadName = events.find((e) => e.thread).thread.replace(/-\d+$/, "-…");
+    document.documentElement.lang = lang;
+    document.querySelector("h1").textContent = text.title;
+    document.querySelector("small").textContent = text.note;
+
+    const format = (raw) =>
+      escape(raw)
+        .replace(/&lt;@\d+&gt;/g, "<mark>@you</mark>")
+        .replace(/&lt;#\d+&gt;/g, `<mark>${threadName}</mark>`)
+        .replace(/\n?```\w*\n([\s\S]*?)\n```/g, "<pre>$1</pre>");
+
+    window.seek = (t) => {
+      const seen = events.filter((e) => e.at <= t);
+      const step = seen.at(-1)?.step ?? 0;
+      document.querySelector("ol").innerHTML = text.steps.map(([a, b], i) =>
+        `<li class="${i === step ? "on" : ""}"><b>${
+          i + 1
+        }. ${a}</b><span>${b}</span></li>`
+      ).join("");
+      const inThread = seen.some((e) => e.user) || seen.some((e) => e.bot);
+      document.querySelector("header").textContent = inThread
+        ? "🧵 " + (seen.find((e) => e.rename)?.rename ?? threadName)
+        : text.channel;
+      const click = seen.find((e) => e.click);
+      const reaction = seen.filter((e) => e.reaction).at(-1)?.reaction;
+      let message = -1;
+      document.querySelector("#log").innerHTML = seen.map((e) => {
+        const body = e.command ?? e.reply ?? e.bot ?? e.user;
+        if (!body) return "";
+        const gloss = text.gloss[++message];
+        // The thread opens on its own page, like switching to it.
+        if (inThread && (e.command || e.reply)) return "";
+        const typed = e.command ?? e.user;
+        const part = Math.min(1, (t - e.at + 0.1) / TYPE_SECONDS);
+        const shown = typed
+          ? [...typed].slice(0, Math.ceil([...typed].length * part)).join("")
+          : body;
+        const buttons = e.buttons &&
+          `<div class="buttons">${
+            e.buttons.map((b) =>
+              `<span class="${
+                click ? (b === click.click ? "hit" : "off") : ""
+              }">${escape(b)}</span>`
+            ).join("")
+          }</div>`;
+        return `<div class="row ${typed ? "you" : ""} ${
+          e.command ? "command" : ""
+        } ${body.length > 170 && !body.includes("```") ? "long" : ""}">` +
+          `<div class="bubble">${format(shown)}${buttons ?? ""}</div>` +
+          (gloss && (!typed || part === 1)
+            ? `<div class="gloss">${gloss}</div>`
+            : "") +
+          (e.user && reaction
+            ? `<div class="reaction"><i>${reaction}</i>${
+              text.states[reaction]
+            }</div>`
+            : "") +
+          `</div>`;
+      }).join("");
+      const view = document.querySelector("#view");
+      view.scrollTop = view.scrollHeight;
+    };
+    window.seek(0);
+    return events.at(-1).at + HOLD;
+  };
+  </script>
+</html>
