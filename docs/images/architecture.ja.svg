@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 966 372" role="img"
+  aria-labelledby="title desc">
+  <title
+    id="title">しくみ：スレッドごとに、Codex の会話と作業コピーが 1 つずつ付く</title>
+  <desc
+    id="desc">Discord の各スレッドを、自分のマシンで動く Bot が受け取り、スレッドごとに別の Codex の会話と作業コピーで処理する。作業コピーは GitHub から取得したリポジトリの複製。</desc>
+  <style>
+  text {
+    font-family: "Hiragino Sans", "Noto Sans CJK JP", "Noto Sans JP", "Yu Gothic",
+      Meiryo, sans-serif;
+    fill: #23211d;
+  }
+  .title {
+    font-size: 18px;
+    font-weight: 700;
+  }
+  .h {
+    font-size: 15px;
+    font-weight: 700;
+  }
+  .t {
+    font-size: 15px;
+    font-weight: 700;
+  }
+  .s {
+    font-size: 13px;
+    fill: #6b655e;
+  }
+  .f {
+    font-size: 14px;
+  }
+  .m {
+    font-size: 17px;
+    font-weight: 700;
+    fill: #fff;
+  }
+  .ms {
+    font-size: 13px;
+    fill: #fff;
+  }
+  .area {
+    fill: #fffdf8;
+    stroke: #cfc7b9;
+  }
+  .box {
+    fill: #e3efe9;
+  }
+  .main {
+    fill: #0b7a5f;
+  }
+  .line {
+    stroke: #6b655e;
+    stroke-width: 1.6;
+    fill: none;
+  }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7"
+      markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L8 4L0 8Z" fill="#6b655e" />
+    </marker>
+  </defs>
+  <rect width="966" height="372" rx="10" fill="#f4f1ea" />
+  <text class="title" x="20"
+    y="36">しくみ：スレッドごとに、Codex の会話と作業コピーが 1 つずつ付く</text>
+  <rect class="area" x="20" y="56" width="190" height="264" rx="8" />
+  <text class="h" x="115" y="84" text-anchor="middle">Discord</text>
+  <text class="s" x="115" y="104" text-anchor="middle">スマホでも PC でも</text>
+  <rect class="area" x="296" y="56" width="500" height="264" rx="8" />
+  <text class="h" x="546" y="84"
+    text-anchor="middle">Bot を動かすマシン（自分の PC やサーバー）</text>
+  <rect class="box" x="36" y="122" width="158" height="72" rx="8" />
+  <text class="t" x="115" y="152" text-anchor="middle">スレッド A</text>
+  <text class="s" x="115" y="175" text-anchor="middle">「リンクを直して」</text>
+  <rect class="box" x="36" y="226" width="158" height="72" rx="8" />
+  <text class="t" x="115" y="256" text-anchor="middle">スレッド B</text>
+  <text class="s" x="115" y="279" text-anchor="middle">「テストを足して」</text>
+  <rect class="main" x="312" y="122" width="100" height="176" rx="8" />
+  <text class="m" x="362" y="198" text-anchor="middle">Bot</text>
+  <text class="ms" x="362" y="222" text-anchor="middle">受け渡しと</text>
+  <text class="ms" x="362" y="240" text-anchor="middle">状態の保存</text>
+  <rect class="box" x="446" y="122" width="156" height="72" rx="8" />
+  <text class="t" x="524" y="152" text-anchor="middle">Codex の会話 A</text>
+  <text class="s" x="524" y="175" text-anchor="middle">codex app-server</text>
+  <rect class="box" x="636" y="122" width="144" height="72" rx="8" />
+  <text class="t" x="708" y="152" text-anchor="middle">作業コピー A</text>
+  <text class="s" x="708" y="175" text-anchor="middle">専用のブランチ</text>
+  <path class="line" d="M200 158L306 158" marker-end="url(#a)"
+    marker-start="url(#a)" />
+  <path class="line" d="M418 158L440 158" marker-end="url(#a)" />
+  <path class="line" d="M608 158L630 158" marker-end="url(#a)" />
+  <rect class="box" x="446" y="226" width="156" height="72" rx="8" />
+  <text class="t" x="524" y="256" text-anchor="middle">Codex の会話 B</text>
+  <text class="s" x="524" y="279" text-anchor="middle">codex app-server</text>
+  <rect class="box" x="636" y="226" width="144" height="72" rx="8" />
+  <text class="t" x="708" y="256" text-anchor="middle">作業コピー B</text>
+  <text class="s" x="708" y="279" text-anchor="middle">専用のブランチ</text>
+  <path class="line" d="M200 262L306 262" marker-end="url(#a)"
+    marker-start="url(#a)" />
+  <path class="line" d="M418 262L440 262" marker-end="url(#a)" />
+  <path class="line" d="M608 262L630 262" marker-end="url(#a)" />
+  <rect class="area" x="850" y="122" width="96" height="176" rx="8" />
+  <text class="h" x="898" y="198" text-anchor="middle">GitHub</text>
+  <text class="s" x="898" y="222" text-anchor="middle">clone して</text>
+  <text class="s" x="898" y="240" text-anchor="middle">複製</text>
+  <path class="line" d="M844 158L786 158" marker-end="url(#a)" />
+  <path class="line" d="M844 262L786 262" marker-end="url(#a)" />
+  <text class="f" x="480" y="352"
+    text-anchor="middle">A と B は、別々の作業コピーで同時に進む。Bot を再起動しても、同じスレッドから続きを頼める。</text>
+</svg>
