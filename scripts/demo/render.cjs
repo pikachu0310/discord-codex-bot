@@ -24,9 +24,13 @@ async function render(browser, lang) {
   );
   const frames = mkdtempSync(join(tmpdir(), "demo-frames-"));
   try {
-    const count = Math.round(seconds * FPS);
+    // Open on the finished thread: it is what viewers with GIF animation
+    // turned off, and link previews, will see.
+    const poster = FPS;
+    const count = poster + Math.round(seconds * FPS);
     for (let i = 0; i < count; i++) {
-      await page.evaluate((t) => globalThis.seek(t), i / FPS);
+      const t = i < poster ? seconds : (i - poster) / FPS;
+      await page.evaluate((time) => globalThis.seek(time), t);
       await page.screenshot({
         path: join(frames, `${String(i).padStart(4, "0")}.png`),
       });
@@ -45,7 +49,7 @@ async function render(browser, lang) {
       gif,
     ]);
     execFileSync("gifsicle", ["-b", "-O3", gif]);
-    console.log(`${lang}: ${seconds.toFixed(1)}s`);
+    console.log(`${lang}: ${(count / FPS).toFixed(1)}s`);
   } finally {
     rmSync(frames, { recursive: true });
     await page.close();

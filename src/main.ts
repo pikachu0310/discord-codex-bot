@@ -495,7 +495,7 @@ client.once(Events.ClientReady, (readyClient) => {
       readyClient.guilds.cache.size === 0
         ? "Bot はまだどのサーバーにもいません。次の URL から招待してください (invite the bot):\n" +
           buildInviteUrl(readyClient.user.id)
-        : "準備完了。Discord のチャンネルで /start repository:owner/repo を実行できます。",
+        : "準備完了。Discord のチャンネルで /start repository:owner/repo を実行できます (ready)。",
     );
   });
 });
