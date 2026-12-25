@@ -26,13 +26,20 @@
 - 影響: その `/start` は返事を返さないまま止まり、`git` の子プロセスが残る。同じリソースの直列キュー（`src/utils/serial.ts`）に並んだ後続も進まない可能性がある（キューとの関係は疑い）。
 - 直し方の案: `exec` に `timeoutMs` と `AbortSignal` を足し、時間切れで `SIGKILL` する（`src/utils/codex-process.ts:30-66` の `runCodex` と同じ形）。`git` には環境変数 `GIT_TERMINAL_PROMPT=0` を渡して入力待ちを起こさない。
 
+### 6. スレッドの持ち主を区別しない（許可済みなら誰でも他人の作業を操作できる）
+
+- 場所: `src/main.ts:529-547`（`/stop`）、`src/main.ts:549-557`（`/plan`）、`src/main.ts:866-880`（スレッド内のメッセージ）
+- 起きる条件: 許可された人が 2 人以上いる、または `DISCORD_ALLOWED_USER_IDS=*` のとき。権限確認は「許可リストにいるか」だけで、スレッドを始めた人かどうかは見ない。別の人のスレッドで `/stop` を打てば実行を中断でき、`/plan` で計画モードを切り替えられ、普通の文を書けばそのワーカーへの指示になる。
+- 影響: 信頼できる少人数なら仕様として妥当。`*` の運用では、見られる全員が他人の作業を止めたり、他人の作業ツリーで指示を出したりできる。
+- 直し方の案: スレッド情報に始めた人の ID を持たせ、`/stop`・`/plan`・メッセージの入口で照合する（共同作業を許すなら設定で切り替える）。
+
 ## 疑い（確かめきれていない）
 
-### 3. 権限確認 `canUseBot` の後ろの道は未読
+### 3. 質問ボタンの押し手と、生の出力の保存（未読の部分）
 
-- 場所: `src/utils/discord-access.ts:11-21`、`src/main.ts:474`（InteractionCreate）、`src/main.ts:868`（MessageCreate）
-- 入口は 2 つだけで、どちらも最初に `canUseBot` を通る（確認済み）。`canUseBot` は DM・Webhook・システムメッセージ・Bot を拒む。
-- 未確認: 許可された人どうしの区別が無いように見える。A さんが始めたスレッドに B さん（同じく許可済み）が書き込んだり、A さん宛ての質問ボタンを B さんが押したりできるかは `src/main.ts:470-865` を読んで確かめる必要がある。
+- 場所: `src/main.ts` の `handleQuestionButton`（未読）、`src/utils/discord-question.ts:43-52`、`src/worker/session-logger.ts:9-31`
+- ボタンの `customId` は `codex-answer:<質問ID>:<番号>` で、押した人の ID を含まない。質問された本人以外（許可済みの別の人）が答えを押せるかは `handleQuestionButton` を読んで確かめる必要がある。番号が選択肢の範囲内かの確認も同じ所で要確認。
+- `saveRawJsonlOutput` は Codex の生の JSONL をそのままディスクへ保存する。Codex が動かしたコマンドの出力（`env` や設定ファイルの中身など）に鍵が含まれれば、そのまま記録に残る。保存先の権限と保存期間、返事へ出す側（`src/worker/codex-stream-processor.ts`）での伏せ字は未確認。
 
 ### 4. 添付ファイルの保存名
 
