@@ -13,6 +13,7 @@ export type SystemCheckError = {
 } | {
   type: "REQUIRED_COMMAND_MISSING";
   missingCommands: string[];
+  results: CommandStatus[];
 } | {
   type: "UNEXPECTED_ERROR";
   message: string;
@@ -54,6 +55,13 @@ const REQUIRED_COMMANDS: SystemRequirement[] = [
   },
 ];
 
+const INSTALL_HINTS: Record<string, string> = {
+  git: "https://git-scm.com/downloads",
+  codex: "npm install -g @openai/codex → codex login",
+  rsync: "sudo apt install rsync / brew install rsync",
+  setsid: "sudo apt install util-linux",
+};
+
 export async function checkSystemRequirements(): Promise<
   Result<SystemCheckResult, SystemCheckError>
 > {
@@ -92,6 +100,7 @@ export async function checkSystemRequirements(): Promise<
     return err({
       type: "REQUIRED_COMMAND_MISSING",
       missingCommands: missingRequired,
+      results,
     });
   }
 
@@ -111,7 +120,8 @@ async function checkCommand(
     return ok({
       command,
       available: true,
-      version: result.value.output.trim(),
+      // rsync などは --version で何十行も出すので、先頭の 1 行だけ使う
+      version: result.value.output.trim().split(/\r?\n/)[0],
     });
   } else {
     // コマンドが実行できなかった場合
@@ -129,6 +139,11 @@ async function checkCommand(
       error: result.error.error || result.error.message,
     });
   }
+}
+
+/** ログインの確認ができたか。確認に失敗しても起動は止めない。 */
+export async function isCodexLoggedIn(): Promise<boolean> {
+  return (await exec("codex", ["login", "status"])).isOk();
 }
 
 export function formatSystemCheckResults(
@@ -156,18 +171,10 @@ export function formatSystemCheckResults(
 
   if (missingRequired.length > 0) {
     lines.push("");
-    lines.push("❌ 以下の必須コマンドが見つかりません:");
+    lines.push("次のものを入れて、もう一度起動してください (install these):");
     for (const command of missingRequired) {
-      const requirement = REQUIRED_COMMANDS.find((r) => r.command === command);
-      lines.push(`   - ${command}: ${requirement?.description}`);
+      lines.push(`   - ${command}: ${INSTALL_HINTS[command]}`);
     }
-    lines.push("");
-    lines.push("インストール方法:");
-    lines.push("  - Git: https://git-scm.com/downloads");
-    lines.push(
-      "  - Codex CLI: https://help.openai.com/en/articles/11096431-openai-codex-ci-getting-started",
-    );
-    lines.push("  - rsync: rsync パッケージをインストールしてください");
   }
 
   return lines.join("\n");

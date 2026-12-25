@@ -52,7 +52,13 @@ import {
 import {
   checkSystemRequirements,
   formatSystemCheckResults,
+  isCodexLoggedIn,
 } from "./system-check.ts";
+import {
+  buildInviteUrl,
+  CODEX_LOGIN_WARNING,
+  explainLoginError,
+} from "./setup-messages.ts";
 import {
   fallbackThreadName,
   generateConversationNamesWithCodex,
@@ -86,6 +92,7 @@ function formatAdminErrorForDiscord(error: AdminError): string {
       return [
         "エラー: CODEX_EXECUTION_FAILED",
         `スレッドID: ${error.threadId}`,
+        "もう一度送っても続く場合は、Bot を動かしているマシンで `codex login status` を確認し、/model で別のモデルも試してください。",
       ].join("\n");
     case "WORKSPACE_ERROR":
       return [
@@ -351,16 +358,36 @@ Deno.env.delete("DISCORD_TOKEN");
 console.log("システム要件をチェックしています...");
 const systemCheckResult = await checkSystemRequirements();
 if (systemCheckResult.isErr()) {
-  console.error(systemCheckResult.error);
+  console.error(
+    systemCheckResult.error.type === "REQUIRED_COMMAND_MISSING"
+      ? formatSystemCheckResults(
+        systemCheckResult.error.results,
+        systemCheckResult.error.missingCommands,
+      )
+      : systemCheckResult.error,
+  );
   Deno.exit(1);
 }
 console.log(formatSystemCheckResults(
   systemCheckResult.value.results,
   systemCheckResult.value.missingRequired,
 ));
+if (!await isCodexLoggedIn()) console.warn(CODEX_LOGIN_WARNING);
 
 const workspaceManager = new WorkspaceManager(env.WORK_BASE_DIR);
-await workspaceManager.initialize();
+try {
+  await workspaceManager.initialize();
+} catch (error) {
+  console.error(
+    [
+      `❌ WORK_BASE_DIR を使えません: ${workspaceManager.getBaseDir()}`,
+      `   ${error instanceof Error ? error.message : error}`,
+      "   Bot を動かすユーザーが書き込める場所を .env に指定してください。",
+      "   WORK_BASE_DIR must be a directory the bot can write to.",
+    ].join("\n"),
+  );
+  Deno.exit(1);
+}
 
 const adminState = await workspaceManager.loadAdminState();
 const admin = Admin.fromState(
@@ -464,6 +491,12 @@ client.once(Events.ClientReady, (readyClient) => {
       });
     }
     console.log("スラッシュコマンド登録完了");
+    console.log(
+      readyClient.guilds.cache.size === 0
+        ? "Bot はまだどのサーバーにもいません。次の URL から招待してください (invite the bot):\n" +
+          buildInviteUrl(readyClient.user.id)
+        : "準備完了。Discord のチャンネルで /start repository:owner/repo を実行できます。",
+    );
   });
 });
 
@@ -818,7 +851,10 @@ async function handleStart(interaction: ChatInputCommandInteraction) {
     const ensured = await ensureRepository(repository, workspaceManager);
     if (ensured.isErr()) {
       await interaction.editReply(
-        `リポジトリ準備に失敗しました: ${ensured.error.type}`,
+        [
+          `リポジトリ準備に失敗しました: ${ensured.error.type}`,
+          `${repository.fullName} の名前が正しいか確認してください。非公開リポジトリは、Bot を動かしているマシンで git の認証が必要です。`,
+        ].join("\n"),
       );
       return;
     }
@@ -1138,6 +1174,8 @@ client.on(Events.MessageCreate, (message) => {
 });
 
 void client.login(env.DISCORD_TOKEN).catch((error) => {
-  logUnexpectedError("DiscordLogin", error);
+  const explanation = explainLoginError(error);
+  if (explanation) console.error(explanation);
+  else logUnexpectedError("DiscordLogin", error);
   Deno.exit(1);
 });

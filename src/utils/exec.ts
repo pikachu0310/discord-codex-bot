@@ -32,6 +32,8 @@ export async function exec(
     const process = new Deno.Command(command, {
       args,
       cwd,
+      // 認証が要るとき、端末で入力を待って止まらず、すぐ失敗させる
+      env: { GIT_TERMINAL_PROMPT: "0" },
       stdin: "null",
       stdout: "piped",
       stderr: "piped",

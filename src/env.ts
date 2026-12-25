@@ -50,7 +50,10 @@ export function getEnv(): Result<Env, EnvError> {
     return err({
       type: "MISSING_ENV_VAR",
       variable: "DISCORD_TOKEN",
-      message: "DISCORD_TOKEN is not set",
+      message: [
+        "DISCORD_TOKEN が設定されていません。.env に Bot のトークンを書いてください（.env が無ければ .env.example をコピーします）。",
+        "DISCORD_TOKEN is not set. Copy .env.example to .env and fill it in.",
+      ].join("\n   "),
     });
   }
 
@@ -58,7 +61,10 @@ export function getEnv(): Result<Env, EnvError> {
     return err({
       type: "MISSING_ENV_VAR",
       variable: "WORK_BASE_DIR",
-      message: "WORK_BASE_DIR is not set",
+      message: [
+        "WORK_BASE_DIR が設定されていません。作業データを置く場所を .env に書いてください（例: WORK_BASE_DIR=~/codex-bot-work）。",
+        "WORK_BASE_DIR is not set. Example: WORK_BASE_DIR=~/codex-bot-work",
+      ].join("\n   "),
     });
   }
 
@@ -72,8 +78,11 @@ export function getEnv(): Result<Env, EnvError> {
     return err({
       type: ids ? "INVALID_ENV_VAR" : "MISSING_ENV_VAR",
       variable: "DISCORD_ALLOWED_USER_IDS",
-      message:
-        "DISCORD_ALLOWED_USER_IDS must list trusted Discord user IDs separated by commas, or be * alone to allow everyone who can see the channel",
+      message: [
+        "DISCORD_ALLOWED_USER_IDS に、使ってよい人の Discord ユーザー ID（数字）をカンマ区切りで書いてください。",
+        "Discord の 設定 → 詳細設定 → 開発者モード をオンにし、自分の名前を右クリック → ユーザー ID をコピー で分かります。",
+        "DISCORD_ALLOWED_USER_IDS must list trusted Discord user IDs separated by commas, or be * alone to allow everyone who can see the channel.",
+      ].join("\n   "),
     });
   }
   const expandedWorkBaseDir = expandHomeDirectory(workBaseDir);
