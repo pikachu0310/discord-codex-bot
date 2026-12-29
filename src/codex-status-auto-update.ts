@@ -43,5 +43,7 @@ export async function getCodexStatusWithAutoUpdate(
   }
 
   const retry = await provider.getStatus(cwd);
-  return retry.isOk() ? ok(retry.value) : err(retry.error);
+  return retry.isOk()
+    ? ok({ ...retry.value, afterCliUpdate: true })
+    : err(retry.error);
 }

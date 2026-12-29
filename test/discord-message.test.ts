@@ -50,14 +50,14 @@ Deno.test("splitIntoDiscordChunks: 空白だけの入力は送信チャンクに
   assertEquals(splitIntoDiscordChunks(" \n\t "), []);
 });
 
-Deno.test("splitIntoDiscordChunks: コードブロック間の空白だけの区間を除外する", () => {
+Deno.test("splitIntoDiscordChunks: コードブロック間の空行を単独送信せずに残す", () => {
   const chunks = splitIntoDiscordChunks(
     "```ts\nconst a = 1;\n```\n\n```ts\nconst b = 2;\n```",
     24,
   );
 
   assertEquals(chunks, [
-    "```ts\nconst a = 1;\n```",
+    "```ts\nconst a = 1;\n```\n\n",
     "```ts\nconst b = 2;\n```",
   ]);
 });
@@ -71,4 +71,59 @@ Deno.test("長いコード見出しや閉じ忘れでも文字数制限を守り
       assert(chunk.length <= 1500 && !/[\uD800-\uDBFF]$/.test(chunk));
     }
   }
+});
+
+Deno.test("短い説明とコードを組にして順番どおりに詰める", () => {
+  const steps = Array.from(
+    { length: 12 },
+    (_, i) => (i + 1) + "番の試し方\n```text\n" + "手順".repeat(53) + "\n```\n",
+  );
+  const text = steps.join("");
+  assertEquals(text.length, 1515);
+  assertEquals(splitIntoDiscordChunks(text), [
+    steps.slice(0, 11).join(""),
+    steps[11],
+  ]);
+  for (const kind of ["question", "complete"] as const) {
+    const messages = buildDiscordMessages(
+      text + "<@999> <@&456> @everyone",
+      "123",
+      kind,
+    );
+    assertEquals(messages.length, 2);
+    for (const [i, message] of messages.entries()) {
+      assertEquals(message.allowedMentions, {
+        parse: [],
+        users: i === 0 ? ["123"] : [],
+        repliedUser: false,
+      });
+      assertEquals(
+        message.flags,
+        i === 0 ? undefined : MessageFlags.SuppressNotifications,
+      );
+    }
+  }
+});
+
+Deno.test("分割境界で改行を足したり落としたりしない", () => {
+  for (const size of [1499, 1500, 1501]) {
+    const text = "説明\n```ts\nx```\n\n🌟".padEnd(size - 1, "a") + "\n";
+    for (const input of [text, "a".repeat(size - 1) + "\n"]) {
+      const chunks = splitIntoDiscordChunks(input);
+      assertEquals(chunks.length, Math.ceil(size / 1500));
+      assertEquals(chunks.join(""), input);
+      assert(chunks.every((c) => c.trim() && c.length <= 1500));
+    }
+  }
+});
+
+Deno.test("長いコードは言語を繰り返し、折り返しを除くと元に戻る", () => {
+  const header = "```text\n";
+  const text = header + "a" + "🌟".repeat(1600) + "\n\n最後```";
+  const chunks = splitIntoDiscordChunks(text);
+  for (const c of chunks) {
+    assert(c.startsWith(header) && c.endsWith("```"));
+    assert(c.length <= 1500 && !/[\uD800-\uDBFF]\n?```$/.test(c));
+  }
+  assertEquals(chunks.join("").replaceAll("\n```" + header, ""), text);
 });

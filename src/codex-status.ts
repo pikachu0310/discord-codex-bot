@@ -7,9 +7,18 @@ export interface CodexUsageLimit {
   resets: string;
 }
 
+interface UsageWindow {
+  id: string;
+  minutes: number;
+  limit: CodexUsageLimit;
+  reset: ReturnType<typeof parseResetTimeAsUtc>;
+}
+
 export interface CodexUsageStatus {
+  windows?: UsageWindow[];
+  afterCliUpdate?: boolean;
   fiveHour?: CodexUsageLimit;
-  weekly: CodexUsageLimit;
+  weekly?: CodexUsageLimit;
   capturedAt: string;
 }
 
@@ -88,43 +97,73 @@ export class CodexStatusProvider {
 export function parseCodexRateLimits(
   response: Record<string, unknown>,
   timeZone = "UTC",
+  now = new Date(),
 ): Result<CodexUsageStatus, CodexStatusError> {
   type Window = {
     usedPercent: number;
     windowDurationMins: number | null;
     resetsAt: number | null;
   };
-  type Bucket = { primary?: Window | null; secondary?: Window | null };
-  const buckets = response.rateLimitsByLimitId as
-    | Record<string, Bucket>
-    | undefined;
-  const bucket = buckets?.codex ?? response.rateLimits as Bucket | undefined;
-  const windows = [bucket?.primary, bucket?.secondary];
-  const limit = (minutes: number): CodexUsageLimit | undefined => {
-    const window = windows.find((w) => w?.windowDurationMins === minutes);
-    if (!window || !Number.isFinite(window.usedPercent)) return;
-    const date = window.resetsAt === null || !Number.isFinite(window.resetsAt)
-      ? undefined
-      : new Date(window.resetsAt * 1000);
-    return {
-      percentLeft: Math.max(0, Math.min(100, 100 - window.usedPercent)),
-      resets: date && Number.isFinite(date.getTime())
-        ? formatDateTimeInZone(date, timeZone)
-        : "不明",
-    };
+  type Bucket = {
+    limitId?: string | null;
+    primary?: Window | null;
+    secondary?: Window | null;
   };
-  const weekly = limit(10080);
-  if (!weekly) {
+  const buckets = response.rateLimitsByLimitId as Record<string, Bucket> | null;
+  const legacy = response.rateLimits as Bucket | undefined;
+  const entries = Object.entries(buckets ?? {});
+  if (!entries.length && legacy) {
+    entries.push([legacy.limitId ?? "codex", legacy]);
+  }
+
+  const windows: UsageWindow[] = [];
+  for (const [id, bucket] of entries) {
+    for (const w of [bucket?.primary, bucket?.secondary]) {
+      const minutes = w?.windowDurationMins;
+      if (
+        !w || minutes == null || minutes <= 0 || !Number.isInteger(minutes) ||
+        !Number.isFinite(w.usedPercent)
+      ) continue;
+      const date = typeof w.resetsAt === "number"
+        ? new Date(w.resetsAt * 1000)
+        : undefined;
+      const known = date && Number.isFinite(date.getTime());
+      windows.push({
+        id,
+        minutes,
+        reset: known ? { date, hasDate: true } : null,
+        limit: {
+          percentLeft: Math.max(0, Math.min(100, 100 - w.usedPercent)),
+          resets: known ? formatDateTimeInZone(date, timeZone) : "不明",
+        },
+      });
+    }
+  }
+  if (!windows.length) {
     return err({
       type: "STATUS_UNAVAILABLE",
-      error: "週の利用枠を取得できませんでした。",
+      error: "利用枠を取得できませんでした。",
     });
   }
-  return ok({
-    fiveHour: limit(300),
-    weekly,
-    capturedAt: new Date().toISOString(),
-  });
+  windows.sort((a, b) =>
+    Number(b.id === "codex") - Number(a.id === "codex") ||
+    a.id.localeCompare(b.id) || a.minutes - b.minutes
+  );
+  return ok(usageStatus(windows, { capturedAt: now.toISOString() }));
+}
+
+// 従来の単一枠の参照先には、先頭の枠の値だけを使う。
+function usageStatus(
+  windows: UsageWindow[],
+  status: CodexUsageStatus,
+): CodexUsageStatus {
+  const first = windows.filter((w) => w.id === windows[0].id);
+  return {
+    ...status,
+    windows,
+    fiveHour: first.find((w) => w.minutes === 300)?.limit,
+    weekly: first.find((w) => w.minutes === 10080)?.limit,
+  };
 }
 
 export function parseCodexStatus(
@@ -158,43 +197,17 @@ export function convertCodexStatusTimeZone(
   status: CodexUsageStatus,
   timeZone: string,
 ): CodexUsageStatus {
-  return {
-    ...status,
-    fiveHour: status.fiveHour
-      ? {
-        ...status.fiveHour,
-        resets: convertResetTime(
-          status.fiveHour.resets,
-          status.capturedAt,
-          timeZone,
-        ),
-      }
-      : undefined,
-    weekly: {
-      ...status.weekly,
-      resets: convertResetTime(
-        status.weekly.resets,
-        status.capturedAt,
-        timeZone,
-      ),
-    },
-  };
-}
-
-function convertResetTime(
-  resets: string,
-  capturedAt: string,
-  timeZone: string,
-): string {
-  const parsed = parseResetTimeAsUtc(resets, capturedAt);
-  if (!parsed) return resets;
-  try {
-    return parsed.hasDate
-      ? formatDateTimeInZone(parsed.date, timeZone)
-      : formatTimeInZone(parsed.date, timeZone);
-  } catch {
-    return resets;
-  }
+  const windows = statusWindows(status).map((w) => {
+    if (!w.reset) return w;
+    const format = w.reset.hasDate ? formatDateTimeInZone : formatTimeInZone;
+    try {
+      const resets = format(w.reset.date, timeZone);
+      return { ...w, limit: { ...w.limit, resets } };
+    } catch {
+      return w;
+    }
+  });
+  return usageStatus(windows, status);
 }
 
 function parseResetTimeAsUtc(
@@ -310,37 +323,67 @@ export function isCodexUpdatePrompt(output: string): boolean {
       cleaned.includes("codex update"));
 }
 
+function statusWindows(status: CodexUsageStatus): UsageWindow[] {
+  if (status.windows) return status.windows;
+  const windows: UsageWindow[] = [];
+  const add = (minutes: number, limit?: CodexUsageLimit) => {
+    if (!limit) return;
+    const reset = parseResetTimeAsUtc(limit.resets, status.capturedAt);
+    windows.push({ id: "codex", minutes, limit, reset });
+  };
+  add(300, status.fiveHour);
+  add(10080, status.weekly);
+  return windows;
+}
+
+function formatWindows(
+  status: CodexUsageStatus,
+  presence: boolean,
+  before?: CodexUsageStatus,
+): string {
+  const windows = statusWindows(status);
+  const previous = before ? statusWindows(before) : [];
+  const multiple = windows.some((w) => w.id !== windows[0].id);
+  const lines = windows.map(({ id, minutes, limit, reset }) => {
+    const prefix = multiple ? `[${id}] ` : "";
+    const weekly = presence ? "W" : "Weekly";
+    const duration = minutes === 300
+      ? "5h"
+      : minutes === 10080
+      ? weekly
+      : `${minutes}m`;
+    const label = prefix + duration;
+    if (presence) {
+      return `${label} ${limit.percentLeft}%` +
+        (multiple ? "" : ` (${limit.resets})`);
+    }
+    const prior = previous.find((w) => w.id === id && w.minutes === minutes);
+    // 更新予定の揺れは2秒まで。早い方の更新時刻に達したら比較しない。
+    const prevMs = prior?.reset?.date.getTime();
+    const nextMs = reset?.date.getTime();
+    const comparable = prior && prevMs !== undefined && nextMs !== undefined &&
+      Math.abs(prevMs - nextMs) <= 2_000 &&
+      Math.min(prevMs, nextMs) > Date.parse(status.capturedAt);
+    const value = comparable
+      ? ` ${prior.limit.percentLeft}% → ${limit.percentLeft}%`
+      : `: ${limit.percentLeft}% left`;
+    return `${label} limit${value} (resets ${limit.resets})`;
+  });
+  return lines.join(presence ? " / " : "\n");
+}
+
 export function formatCodexStatus(status: CodexUsageStatus): string {
-  const limits = status.fiveHour
-    ? [
-      `5h limit: ${status.fiveHour.percentLeft}% left (resets ${status.fiveHour.resets})`,
-    ]
-    : [];
-  limits.push(
-    `Weekly limit: ${status.weekly.percentLeft}% left (resets ${status.weekly.resets})`,
-  );
-  return limits.join("\n");
+  return formatWindows(status, false);
 }
 
 export function formatCodexStatusPresence(status: CodexUsageStatus): string {
-  const limits = status.fiveHour
-    ? [`5h ${status.fiveHour.percentLeft}% (${status.fiveHour.resets})`]
-    : [];
-  limits.push(`W ${status.weekly.percentLeft}% (${status.weekly.resets})`);
-  return limits.join(" / ");
+  const text = formatWindows(status, true);
+  return text.length <= 128 ? text : "Codex 利用枠は /status で確認";
 }
 
 export function formatCodexStatusDelta(
   before: CodexUsageStatus,
   after: CodexUsageStatus,
 ): string {
-  const limits = before.fiveHour && after.fiveHour
-    ? [
-      `5h limit ${before.fiveHour.percentLeft}% → ${after.fiveHour.percentLeft}% (resets ${after.fiveHour.resets})`,
-    ]
-    : [];
-  limits.push(
-    `Weekly limit ${before.weekly.percentLeft}% → ${after.weekly.percentLeft}% (resets ${after.weekly.resets})`,
-  );
-  return limits.join("\n");
+  return formatWindows(after, false, after.afterCliUpdate ? undefined : before);
 }

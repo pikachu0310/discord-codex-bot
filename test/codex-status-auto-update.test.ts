@@ -4,7 +4,11 @@ import {
   type CodexStatusProviderLike,
   getCodexStatusWithAutoUpdate,
 } from "../src/codex-status-auto-update.ts";
-import type { CodexUsageStatus } from "../src/codex-status.ts";
+import {
+  type CodexUsageStatus,
+  formatCodexStatus,
+  formatCodexStatusDelta,
+} from "../src/codex-status.ts";
 
 function status(percentLeft: number): CodexUsageStatus {
   return {
@@ -62,6 +66,11 @@ Deno.test("getCodexStatusWithAutoUpdate: update通知時はupdate後に再取得
 
   assertEquals(result.isOk(), true);
   assertEquals(result._unsafeUnwrap().fiveHour?.percentLeft, 68);
+  const after = result._unsafeUnwrap();
+  assertEquals(
+    formatCodexStatusDelta(status(73), after),
+    formatCodexStatus(after),
+  );
   assertEquals(statusCalls, 2);
   assertEquals(updateCalls, 1);
 });

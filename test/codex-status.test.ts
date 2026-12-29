@@ -6,6 +6,7 @@ import {
   formatCodexStatusPresence,
   isCodexUpdatePrompt,
   normalizeTimeZone,
+  parseCodexRateLimits,
   parseCodexStatus,
   stripTerminalControlSequences,
 } from "../src/codex-status.ts";
@@ -116,7 +117,7 @@ Deno.test("convertCodexStatusTimeZone: UTCのreset時刻を指定タイムゾー
   }, "Asia/Tokyo");
 
   assertEquals(status.fiveHour?.resets, "08:57");
-  assertEquals(status.weekly.resets, "03:06 on 18 May");
+  assertEquals(status.weekly?.resets, "03:06 on 18 May");
 });
 
 Deno.test("normalizeTimeZone: JST/JTCをAsia/Tokyoとして扱う", () => {
@@ -141,8 +142,7 @@ Deno.test("stripTerminalControlSequences: ANSI制御シーケンスを除去す�
   );
 });
 
-Deno.test("parseCodexRateLimits: codexの枠を選び、usedから残量を算出する", async () => {
-  const { parseCodexRateLimits } = await import("../src/codex-status.ts");
+Deno.test("parseCodexRateLimits: codexの枠を選び、usedから残量を算出する", () => {
   const result = parseCodexRateLimits({
     rateLimits: {
       secondary: {
@@ -168,12 +168,11 @@ Deno.test("parseCodexRateLimits: codexの枠を選び、usedから残量を算�
   }, "Asia/Tokyo");
   assertEquals(result.isOk(), true);
   assertEquals(result._unsafeUnwrap().fiveHour?.percentLeft, 80);
-  assertEquals(result._unsafeUnwrap().weekly.percentLeft, 65);
+  assertEquals(result._unsafeUnwrap().weekly?.percentLeft, 65);
   assertEquals(parseCodexRateLimits({}).isErr(), true);
 });
 
-Deno.test("0.177.3 のリセット時刻がnullでも週の残量は表示する", async () => {
-  const { parseCodexRateLimits } = await import("../src/codex-status.ts");
+Deno.test("0.177.3 のリセット時刻がnullでも週の残量は表示する", () => {
   const status = parseCodexRateLimits({
     rateLimitsByLimitId: null,
     rateLimits: {
@@ -208,4 +207,111 @@ Deno.test("App Server: 本体が終了し子だけが出力を保持しても切
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
+});
+
+const reset = Date.parse("2026-05-17T15:01:00Z") / 1000;
+const windowAt = (
+  usedPercent: number,
+  windowDurationMins = 10080,
+  resetsAt: number | null = reset,
+) => ({
+  usedPercent,
+  windowDurationMins,
+  resetsAt,
+});
+
+Deno.test("通常枠と別枠を窓の長さで揃え、同じ枠の同じ期間だけ比較する", () => {
+  const codex = {
+    primary: windowAt(20, 300),
+    secondary: windowAt(35, 10080, null),
+  };
+  const other = { primary: windowAt(90), secondary: windowAt(96, 300) };
+  const read = (rateLimitsByLimitId: object, at: string) =>
+    parseCodexRateLimits(
+      { rateLimitsByLimitId, rateLimits: codex },
+      "Asia/Tokyo",
+      new Date(at),
+    )._unsafeUnwrap();
+  const before = read({ codex_other: other, codex }, "2026-05-17T14:58:00Z");
+  const after = read({
+    codex,
+    codex_other: { primary: other.secondary, secondary: windowAt(93) },
+  }, "2026-05-17T15:00:00Z");
+  assertEquals(
+    formatCodexStatus(before),
+    [
+      "[codex] 5h limit: 80% left (resets 00:01 on 18 May)",
+      "[codex] Weekly limit: 65% left (resets 不明)",
+      "[codex_other] 5h limit: 4% left (resets 00:01 on 18 May)",
+      "[codex_other] Weekly limit: 10% left (resets 00:01 on 18 May)",
+    ].join("\n"),
+  );
+  assertEquals(
+    formatCodexStatusDelta(before, after),
+    [
+      "[codex] 5h limit 80% → 80% (resets 00:01 on 18 May)",
+      "[codex] Weekly limit: 65% left (resets 不明)",
+      "[codex_other] 5h limit 4% → 4% (resets 00:01 on 18 May)",
+      "[codex_other] Weekly limit 10% → 7% (resets 00:01 on 18 May)",
+    ].join("\n"),
+  );
+  assertEquals(
+    formatCodexStatusPresence(after).includes("[codex_other] W 7%"),
+    true,
+  );
+});
+
+for (const minutes of [300, 10080]) {
+  Deno.test(`${minutes}分枠: 更新前の±2秒の揺れだけを許す`, () => {
+    const read = (used: number, offset: number, at: number) =>
+      parseCodexRateLimits(
+        { rateLimits: { primary: windowAt(used, minutes, reset + offset) } },
+        "UTC",
+        new Date((reset + at) * 1000),
+      )._unsafeUnwrap();
+    const before = read(20, 0, -120);
+    for (const offset of [0, 1, -1, 2, -2, 3, -3]) {
+      const after = read(25, offset, -60);
+      assertEquals(
+        formatCodexStatusDelta(before, after).includes("80% → 75%"),
+        Math.abs(offset) <= 2,
+        `${offset}秒差`,
+      );
+    }
+    // 早い方の更新時刻に達した場合と、次の周期に進んだ場合。
+    for (
+      const after of [read(1, 2, 0), read(1, -2, -1), read(1, minutes * 60, 1)]
+    ) {
+      assertEquals(
+        formatCodexStatusDelta(before, after),
+        formatCodexStatus(after),
+      );
+    }
+  });
+}
+
+Deno.test("旧形式と別IDを比較せず、週や使用率が欠けても0で補わない", () => {
+  const now = new Date("2026-05-17T14:58:00Z");
+  const primary = windowAt(20, 300);
+  const normal = parseCodexRateLimits(
+    { rateLimits: { limitId: "codex", primary } },
+    "UTC",
+    now,
+  )._unsafeUnwrap();
+  const other = parseCodexRateLimits(
+    {
+      rateLimitsByLimitId: {
+        codex_other: { primary, secondary: { windowDurationMins: 10080 } },
+      },
+    },
+    "UTC",
+    now,
+  )._unsafeUnwrap();
+  assertEquals(
+    formatCodexStatus(normal),
+    "5h limit: 80% left (resets 15:01 on 17 May)",
+  );
+  assertEquals(formatCodexStatusDelta(normal, other), formatCodexStatus(other));
+  assertEquals(formatCodexStatus(other), formatCodexStatus(normal));
+  assertEquals(other.weekly, undefined);
 });

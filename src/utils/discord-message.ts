@@ -27,7 +27,7 @@ export function buildDiscordMessages(
   });
 }
 
-const CODE_BLOCK_REGEX = /```[\s\S]*?```/g;
+const CODE_BLOCK_REGEX = /(```[\s\S]*?```)(\s*)/g;
 
 function isSendableDiscordContent(content: string): boolean {
   return content.trim().length > 0;
@@ -38,10 +38,15 @@ function splitTextSegment(
   chunkSize: number,
 ): string[] {
   const pieces: string[] = [];
+  const lastContent = text.trimEnd().length;
   let start = 0;
 
   while (start < text.length) {
     let end = Math.min(start + chunkSize, text.length);
+    // 最後に改行だけのメッセージを残さない。
+    if (end < text.length && end >= lastContent && lastContent > start + 2) {
+      end = lastContent - 1;
+    }
     if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
     let slice = text.slice(start, end);
 
@@ -61,9 +66,7 @@ function splitTextSegment(
       start = end;
     }
 
-    if (isSendableDiscordContent(slice)) {
-      pieces.push(slice);
-    }
+    pieces.push(slice);
   }
 
   return pieces;
@@ -90,15 +93,6 @@ function splitCodeBlockSegment(
     chunkSize - (header.length + 2 + 3), // header + newline + closing ```
   );
 
-  if (body.length <= perChunkLimit) {
-    const bodyWithNewline = body.endsWith("\n") ? body : `${body}\n`;
-    const chunk = `${header}\n${bodyWithNewline}\`\`\``;
-    if (isSendableDiscordContent(chunk)) {
-      pieces.push(chunk);
-    }
-    return pieces;
-  }
-
   let start = 0;
   while (start < body.length) {
     let end = Math.min(start + perChunkLimit, body.length);
@@ -117,7 +111,7 @@ function splitCodeBlockSegment(
       start = end;
     }
 
-    if (!slice.endsWith("\n")) {
+    if (start < body.length && !slice.endsWith("\n")) {
       slice = `${slice}\n`;
     }
 
@@ -145,32 +139,44 @@ export function splitIntoDiscordChunks(
     return [content];
   }
 
-  const segments: string[] = [];
+  const chunks: string[] = [];
+  function append(piece: string) {
+    const last = chunks.length - 1;
+    if (last >= 0 && chunks[last].length + piece.length <= chunkSize) {
+      chunks[last] += piece;
+    } else {
+      chunks.push(piece);
+    }
+  }
+
   let lastIndex = 0;
   for (const match of content.matchAll(CODE_BLOCK_REGEX)) {
-    const index = match.index ?? 0;
-    if (index > lastIndex) {
-      segments.push(content.slice(lastIndex, index));
+    const text = content.slice(lastIndex, match.index);
+    const [block, code, spaces] = match;
+    // 収まらない空白は次の説明へ回す。末尾なら折り返しに含める。
+    const tail = match.index + block.length === content.length
+      ? spaces
+      : spaces.slice(0, Math.max(0, chunkSize - code.length));
+    const group = code + tail;
+    lastIndex = match.index + group.length;
+
+    if (text.length + group.length <= chunkSize) {
+      append(text + group);
+      continue;
     }
-    segments.push(match[0]);
-    lastIndex = index + match[0].length;
-  }
-
-  if (lastIndex < content.length) {
-    segments.push(content.slice(lastIndex));
-  }
-
-  const chunks: string[] = [];
-
-  for (const segment of segments) {
-    if (segment.startsWith("```")) {
-      const codeChunks = splitCodeBlockSegment(segment, chunkSize);
-      chunks.push(...codeChunks);
+    splitTextSegment(text, chunkSize).forEach(append);
+    const last = chunks.at(-1);
+    const available = chunkSize - (last && !last.trim() ? last.length : 0);
+    if (group.length <= available) {
+      append(group);
     } else {
-      const textChunks = splitTextSegment(segment, chunkSize);
-      chunks.push(...textChunks);
+      splitCodeBlockSegment(code, Math.max(2, available - tail.length)).forEach(
+        append,
+      );
+      splitTextSegment(tail, chunkSize).forEach(append);
     }
   }
 
-  return chunks;
+  splitTextSegment(content.slice(lastIndex), chunkSize).forEach(append);
+  return chunks.filter(isSendableDiscordContent);
 }

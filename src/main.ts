@@ -37,10 +37,10 @@ import {
 import {
   CodexStatusProvider,
   type CodexUsageStatus,
-  formatCodexStatus,
   formatCodexStatusDelta,
   formatCodexStatusPresence,
 } from "./codex-status.ts";
+import { editStatusReply } from "./status-reply.ts";
 import { updateCodexCli } from "./codex-update.ts";
 import { MESSAGES } from "./constants.ts";
 import { getEnv } from "./env.ts";
@@ -658,26 +658,21 @@ async function handleStatus(interaction: ChatInputCommandInteraction) {
   const state = current
     ? [
       question
-        ? `❓ 回答待ち: ${question}`
+        ? ""
         : current.isRunning?.()
         ? "⚙️ 作業中（/stop で中断できます）"
         : "✅ 次の依頼を待っています。",
       `次のターンのモデル: ${MODEL_PRESETS[current.getModelPreset()].label}`,
       `モード: ${current.isPlanMode() ? "プラン" : "通常"}`,
-    ].join("\n")
+    ].filter(Boolean).join("\n")
     : "";
 
   const result = await getAndApplyCodexStatus(Deno.cwd());
-  if (result.isErr()) {
-    await interaction.editReply(
-      [state, formatCodexStatusError(result.error)].filter(Boolean).join("\n"),
-    );
-    return;
-  }
-  await interaction.editReply(
-    [state, `\`\`\`kotlin\n${formatCodexStatus(result.value)}\n\`\`\``].filter(
-      Boolean,
-    ).join("\n"),
+  await editStatusReply(
+    interaction,
+    question,
+    state,
+    result.isErr() ? formatCodexStatusError(result.error) : result.value,
   );
 }
 
